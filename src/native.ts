@@ -1514,12 +1514,28 @@ export function createPlugin(options = {}) {
 				errorPolicy: "continue" as const,
 				exclusive: false,
 				handler: async () => {
+					const license = getLicenseState();
+					const isPro = Boolean(license?.isPro);
 					const bars = getPublishedBars();
 					const activeBars = bars.filter((b) => b && b.enabled);
 					if (activeBars.length === 0) return null;
 
-					const topBars = activeBars.filter((b) => b.position !== "bottom");
-					const bottomBars = activeBars.filter((b) => b.position === "bottom");
+					// On Free tier, enforce maximum 1 active bar and strip Pro-only features
+					const barsToRender = activeBars.slice(0, isPro ? undefined : 1).map((b) => {
+						if (!isPro) {
+							return {
+								...b,
+								countdownEnabled: false,
+								leadFormEnabled: false,
+								discountEnabled: false,
+								customCss: "",
+							};
+						}
+						return b;
+					});
+
+					const topBars = barsToRender.filter((b) => b.position !== "bottom");
+					const bottomBars = barsToRender.filter((b) => b.position === "bottom");
 
 					const fragments: Array<{
 						kind: "html";

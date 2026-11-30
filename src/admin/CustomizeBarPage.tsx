@@ -900,6 +900,7 @@ function mergeDefaults(raw: any): BarConfig {
 export function CustomizeBarPage() {
 	// Navigation & step state
 	const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
+	const [upgradeModalFeature, setUpgradeModalFeature] = useState<string | null>(null);
 	const [license, setLicense] = useState<LicenseState>(() => {
 		try {
 			const saved = localStorage.getItem("emdash_smarter_bar_license");
@@ -1673,6 +1674,23 @@ export function CustomizeBarPage() {
 			setToast({ message: firstErr ? `Validation error: ${firstErr}` : "Validation error: Check Customize Bar fields.", type: "error" });
 			return;
 		}
+
+		if (!license.isPro) {
+			if (config.countdownEnabled || config.leadFormEnabled || config.discountEnabled) {
+				const lockedName = config.countdownEnabled
+					? "Countdown Timers"
+					: config.leadFormEnabled
+					? "Contact Lead Forms"
+					: "Coupon & Discounts";
+				setToast({
+					message: `🔒 ${lockedName} require an active Pro license to publish. Please upgrade your plan.`,
+					type: "error",
+				});
+				setUpgradeModalFeature(lockedName);
+				return;
+			}
+		}
+
 		setStatus("publishing");
 		try {
 			const msgsToSave = (config.messages && config.messages.length > 0)
@@ -4967,6 +4985,10 @@ export function CustomizeBarPage() {
 										type="checkbox"
 										checked={config.countdownEnabled}
 										onChange={(e) => {
+											if (!license.isPro && !config.countdownEnabled) {
+												setUpgradeModalFeature("Flash Sale Countdown Timers");
+												return;
+											}
 											const checked = e.target.checked;
 											const hadLeadForm = Boolean(config.leadFormEnabled);
 											const isExpired = !config.countdownTarget || config.countdownTarget === "2026-10-25 11:16:55" || new Date(config.countdownTarget.replace(" ", "T")).getTime() <= Date.now();
@@ -5186,6 +5208,10 @@ export function CustomizeBarPage() {
 										type="checkbox"
 										checked={config.leadFormEnabled}
 										onChange={(e) => {
+											if (!license.isPro && !config.leadFormEnabled) {
+												setUpgradeModalFeature("Contact Lead Forms");
+												return;
+											}
 											const checked = e.target.checked;
 											const hadCountdown = Boolean(config.countdownEnabled);
 											setConfig((prev) => {
@@ -5400,6 +5426,10 @@ export function CustomizeBarPage() {
 										type="checkbox"
 										checked={config.discountEnabled}
 										onChange={(e) => {
+											if (!license.isPro && !config.discountEnabled) {
+												setUpgradeModalFeature("Coupon & Discount Codes");
+												return;
+											}
 											const checked = e.target.checked;
 											setConfig((prev) => {
 												const nextShowWhen = prev.showCouponWhen || "claims_it";
@@ -7343,6 +7373,101 @@ export function CustomizeBarPage() {
 				<div className={`floating-toast ${toast.type}`} role="alert">
 					<EmDashIcon size={20} style={{ flexShrink: 0 }} />
 					<span>{toast.message}</span>
+				</div>
+			)}
+
+			{/* Pro Upgrade Modal */}
+			{upgradeModalFeature && (
+				<div
+					style={{
+						position: "fixed",
+						inset: 0,
+						backgroundColor: "rgba(15, 23, 42, 0.65)",
+						backdropFilter: "blur(4px)",
+						display: "flex",
+						alignItems: "center",
+						justifyContent: "center",
+						zIndex: 999999,
+						padding: "20px",
+					}}
+					onClick={() => setUpgradeModalFeature(null)}
+				>
+					<div
+						style={{
+							backgroundColor: "#ffffff",
+							borderRadius: "16px",
+							padding: "36px 30px",
+							maxWidth: "460px",
+							width: "100%",
+							boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
+							border: "1px solid #e2e8f0",
+							textAlign: "center",
+						}}
+						onClick={(e) => e.stopPropagation()}
+					>
+						<div
+							style={{
+								width: "56px",
+								height: "56px",
+								borderRadius: "16px",
+								backgroundColor: "#eff6ff",
+								color: "#2563eb",
+								display: "flex",
+								alignItems: "center",
+								justifyContent: "center",
+								margin: "0 auto 16px auto",
+							}}
+						>
+							<Crown size={30} weight="fill" />
+						</div>
+
+						<h3 style={{ fontSize: "20px", fontWeight: "800", color: "#0f172a", margin: "0 0 10px 0" }}>
+							Upgrade to Pro to Unlock
+						</h3>
+
+						<p style={{ fontSize: "14px", lineHeight: "1.6", color: "#64748b", margin: "0 0 24px 0" }}>
+							<strong>{upgradeModalFeature}</strong> is a Pro feature. Upgrade your plan or activate your license key to enable and publish it on your site.
+						</p>
+
+						<div style={{ display: "flex", gap: "12px", justifyContent: "center" }}>
+							<button
+								type="button"
+								onClick={() => setUpgradeModalFeature(null)}
+								style={{
+									padding: "10px 18px",
+									borderRadius: "8px",
+									border: "1px solid #cbd5e1",
+									backgroundColor: "#ffffff",
+									color: "#475569",
+									fontWeight: "600",
+									fontSize: "14px",
+									cursor: "pointer",
+								}}
+							>
+								Maybe Later
+							</button>
+
+							<a
+								href="/_emdash/admin/plugins/smarter-announcement-bar/pricing"
+								style={{
+									padding: "10px 22px",
+									borderRadius: "8px",
+									backgroundColor: "#2563eb",
+									color: "#ffffff",
+									fontWeight: "700",
+									fontSize: "14px",
+									textDecoration: "none",
+									display: "inline-flex",
+									alignItems: "center",
+									gap: "6px",
+									boxShadow: "0 2px 6px rgba(37,99,235,0.3)",
+								}}
+							>
+								<span>View Plans & Upgrade</span>
+								<ArrowRight size={16} weight="bold" />
+							</a>
+						</div>
+					</div>
 				</div>
 			)}
 		</div>

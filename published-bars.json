@@ -148,11 +148,11 @@
     "discountText": "Click to copy your coupon"
   },
   {
-    "id": "bar_1793757983941",
-    "views": 1,
+    "id": "bar_1796057889483",
+    "views": 0,
     "clicks": 0,
     "leads": 0,
-    "enabled": false,
+    "enabled": true,
     "name": "New Announcement Bar",
     "position": "top",
     "closeButtonDevices": [
@@ -176,7 +176,7 @@
     "actionOnClick": "close",
     "barAppearanceAfterClick": "dont_show",
     "countdownEnabled": false,
-    "countdownTarget": "2026-10-25 11:16:55",
+    "countdownTarget": "2026-12-07 22:28:09",
     "countdownUrgencyText": "",
     "countdownTimezone": "Eritrea/Asmara",
     "countdownHideLabels": false,
@@ -234,7 +234,7 @@
       "desktop",
       "mobile"
     ],
-    "entryEffect": "slide",
+    "entryEffect": "none",
     "triggerType": "seconds",
     "triggerSeconds": 0,
     "triggerScrollPercentage": 50,
@@ -293,14 +293,28 @@
     "couponCode": "COUPON CODE",
     "couponBarText": "Click to copy your coupon",
     "copiedTooltipText": "copied",
-    "discountText": "Click to copy your coupon"
+    "discountText": "Click to copy your coupon",
+    "countdownButtonPosition": "left",
+    "countdownTimerThemeStyle": "Style 1",
+    "countdownTimerThemeAnimation": "none",
+    "countdownDigitFontSize": 17,
+    "countdownLabelFontSize": 13,
+    "countdownFontWeight": "400",
+    "countdownFontFamily": "Poppins",
+    "countdownDigitBorderRadius": 5,
+    "countdownMobileDigitFontSize": 12,
+    "countdownMobileLabelFontSize": 13,
+    "countdownBackgroundColor": "#ffffff",
+    "countdownColor": "#000000",
+    "countdownSeparatorHide": false,
+    "countdownSeparatorColor": "#000000"
   },
   {
     "id": "bar_1792924266899",
     "views": 1,
     "clicks": 1,
     "leads": 0,
-    "enabled": true,
+    "enabled": false,
     "name": "New Announcement Bar111111",
     "position": "top",
     "closeButtonDevices": [

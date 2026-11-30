@@ -175,6 +175,18 @@ export function DashboardPage() {
 		const target = bars.find((b) => b.id === id);
 		if (!target) return;
 		const nextState = !target.enabled;
+
+		if (!isPro && nextState) {
+			const currentlyActiveCount = bars.filter((b) => b.enabled && b.id !== id).length;
+			if (currentlyActiveCount >= 1) {
+				setToast({
+					message: "🔒 Free tier allows 1 active announcement bar. Upgrade to Pro on the Plans page to enable unlimited bars!",
+					type: "error",
+				});
+				return;
+			}
+		}
+
 		const updated = bars.map((b) => (b.id === id ? { ...b, enabled: nextState } : b));
 		saveBars(updated);
 		setToast({

@@ -5,14 +5,16 @@
 export interface FreemiusConfig {
 	productId: string;
 	publicKey: string;
+	secretKey: string;
 	apiUrl: string;
 	checkoutUrl: string;
 }
 
 export const FREEMIUS_CONFIG: FreemiusConfig = {
 	// Replace with your Freemius Product ID & Public Key from your Developer Dashboard
-	productId: "12345",
-	publicKey: "pk_sample_key_replace_me",
+	productId: "47019",
+	publicKey: "pk_723193fb11fdd58bb9a182040563a",
+	secretKey: "sk_spH{H<h[7?%uFuOdnCF@*_NN=Jf7q",
 	apiUrl: "https://api.freemius.com/v1",
 	checkoutUrl: "https://checkout.freemius.com",
 };
@@ -196,6 +198,7 @@ export async function activateFreemiusLicense(
 			headers: {
 				"Content-Type": "application/json",
 				Accept: "application/json",
+				...(FREEMIUS_CONFIG.secretKey ? { Authorization: `Bearer ${FREEMIUS_CONFIG.secretKey}` } : {}),
 			},
 			body: JSON.stringify({
 				license_key: trimmedKey,
