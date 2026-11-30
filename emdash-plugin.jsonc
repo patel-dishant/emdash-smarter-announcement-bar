@@ -15,8 +15,13 @@
 	// KV, and route/hook registration. Changing these between
 	// releases requires a version bump because installed
 	// users have consented to the old contract.
-	"capabilities": [],
-	"allowedHosts": [],
+	"capabilities": [
+		"network:request"
+	],
+	"allowedHosts": [
+		"api.freemius.com",
+		"checkout.freemius.com"
+	],
 	"storage": {},
 	"admin": {
 		"pages": [

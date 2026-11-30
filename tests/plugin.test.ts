@@ -228,19 +228,40 @@ describe("admin pages", () => {
 		});
 	});
 
-	it("keeps the other plugin pages clearly marked as in development", async () => {
+	it("renders pricing and plans page with licensing options", async () => {
 		host = await createPluginTestHost();
 		const result = await host.invokeRoute("admin", { type: "page_load", page: "/pricing" });
+		expect(result).toMatchObject({
+			blocks: expect.arrayContaining([
+				expect.objectContaining({ type: "header", text: "Plans & Pricing — Freemius Licensing" }),
+				expect.objectContaining({ type: "banner" }),
+				expect.objectContaining({ type: "fields" }),
+			]),
+		});
+
+		const activateResult = await host.invokeRoute("admin", {
+			type: "block_action",
+			page: "/pricing",
+			action_id: "activate-test-license",
+		});
+		expect(activateResult).toMatchObject({
+			toast: { message: "Test Pro license activated successfully!", type: "success" },
+		});
+	});
+
+	it("keeps the other plugin pages clearly marked as in development", async () => {
+		host = await createPluginTestHost();
+		const result = await host.invokeRoute("admin", { type: "page_load", page: "/bar-analytics" });
 		expect(result).toEqual({
 			blocks: [
 				{ type: "header", text: "Smarter Announcement Bar" },
-				{ type: "section", text: "Plans is coming soon." },
+				{ type: "section", text: "Analytics is coming soon." },
 				{ type: "section", text: "This feature is being developed by Dishant Patel." },
 				{
 					type: "fields",
 					fields: [
 						{ label: "Status", value: "In development" },
-						{ label: "Area", value: "Plans" },
+						{ label: "Area", value: "Analytics" },
 					],
 				},
 			],

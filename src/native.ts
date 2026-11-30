@@ -1,11 +1,34 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	type LicenseState,
+	defaultLicenseState,
+	activateFreemiusLicense,
+} from "./licensing";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const configFile = resolve(__dirname, "..", "published-bar.json");
 const barsConfigFile = resolve(__dirname, "..", "published-bars.json");
+const licenseConfigFile = resolve(__dirname, "..", "published-license.json");
+
+export function getLicenseState(): LicenseState {
+	try {
+		if (existsSync(licenseConfigFile)) {
+			return JSON.parse(readFileSync(licenseConfigFile, "utf-8"));
+		}
+	} catch {}
+	return defaultLicenseState;
+}
+
+export function saveLicenseState(license: LicenseState): void {
+	try {
+		writeFileSync(licenseConfigFile, JSON.stringify(license, null, 2), "utf-8");
+	} catch (e) {
+		console.error("Failed to save license state:", e);
+	}
+}
 
 export interface BarConfig {
 	id?: string;
@@ -832,18 +855,19 @@ export function renderPublicBar(config: BarConfig): string {
 				flex-shrink: 0 !important;
 			}
 			#${barDomId} .smarter-countdown-digit-box {
-				font-size: 11px !important;
+				font-size: ${anyConfig.countdownMobileDigitFontSize ?? 12}px !important;
 				padding: 1px 3px !important;
-				min-width: 14px !important;
-				width: 14px !important;
-				height: 20px !important;
+				min-width: ${Math.max(12, (anyConfig.countdownMobileDigitFontSize ?? 12) + 2)}px !important;
+				width: auto !important;
+				height: ${Math.max(16, Math.round((anyConfig.countdownMobileDigitFontSize ?? 12) * 1.35))}px !important;
 			}
 			#${barDomId} .smarter-countdown-colon {
-				height: 20px !important;
-				font-size: 11px !important;
+				display: ${anyConfig.countdownSeparatorHide ? "none !important" : "inline-flex !important"};
+				height: ${Math.max(16, Math.round((anyConfig.countdownMobileDigitFontSize ?? 12) * 1.35))}px !important;
+				font-size: ${anyConfig.countdownMobileDigitFontSize ?? 12}px !important;
 			}
 			#${barDomId} .smarter-countdown-unit-label {
-				font-size: 9px !important;
+				font-size: ${anyConfig.countdownMobileLabelFontSize ?? 13}px !important;
 			}
 		}
 
@@ -904,53 +928,56 @@ export function renderPublicBar(config: BarConfig): string {
 		${(config.devices && !config.devices.includes("desktop")) ? `@media (min-width: 768px) { #${barDomId} { display: none !important; } }` : ""}
 		${(config.devices && !config.devices.includes("mobile")) ? `@media (max-width: 767px) { #${barDomId} { display: none !important; } }` : ""}
 		${(config.triggerType === "scroll" || (config.triggerType === "seconds" && (config.triggerSeconds || 0) > 0)) ? `#${barDomId} { display: none !important; }` : ""}
-		.smarter-countdown-root {
+		#${barDomId} .smarter-countdown-root {
 			display: inline-flex;
 			align-items: center;
 			gap: 3px;
 			user-select: none;
+			font-family: ${anyConfig.countdownFontFamily ? `${anyConfig.countdownFontFamily}, sans-serif` : "inherit"};
+			color: ${anyConfig.countdownColor || config.textColor || "#000000"};
 		}
-		.smarter-countdown-unit {
+		#${barDomId} .smarter-countdown-unit {
 			display: inline-flex;
 			flex-direction: column;
 			align-items: center;
 			justify-content: center;
 		}
-		.smarter-countdown-digits {
+		#${barDomId} .smarter-countdown-digits {
 			display: inline-flex;
 			align-items: center;
 			gap: 2px;
 		}
-		.smarter-countdown-digit-box {
+		#${barDomId} .smarter-countdown-digit-box {
 			display: inline-flex;
 			align-items: center;
 			justify-content: center;
-			width: 17px;
-			height: 22px;
-			background: #ffffff;
-			color: #000000;
+			min-width: ${Math.max(14, (anyConfig.countdownDigitFontSize ?? 17) + 2)}px;
+			height: ${Math.max(18, Math.round((anyConfig.countdownDigitFontSize ?? 17) * 1.35))}px;
+			background: ${anyConfig.countdownBackgroundColor || "#ffffff"} !important;
+			color: ${anyConfig.countdownColor || "#000000"} !important;
 			border: 1px solid rgba(0, 0, 0, 0.25);
-			border-radius: 3px;
-			font-size: 13px;
-			font-weight: 700;
+			border-radius: ${anyConfig.countdownDigitBorderRadius ?? 5}px !important;
+			font-size: ${anyConfig.countdownDigitFontSize ?? 17}px !important;
+			font-weight: ${anyConfig.countdownFontWeight ?? 400} !important;
 			line-height: 1;
 			box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+			box-sizing: border-box;
 		}
-		.smarter-countdown-colon {
-			display: inline-flex;
+		#${barDomId} .smarter-countdown-colon {
+			display: ${anyConfig.countdownSeparatorHide ? "none !important" : "inline-flex !important"};
 			align-items: center;
 			justify-content: center;
-			height: 22px;
-			font-size: 13px;
-			font-weight: 700;
-			color: inherit;
+			height: ${Math.max(18, Math.round((anyConfig.countdownDigitFontSize ?? 17) * 1.35))}px;
+			font-size: ${anyConfig.countdownDigitFontSize ?? 17}px !important;
+			font-weight: ${anyConfig.countdownFontWeight ?? 700} !important;
+			color: ${anyConfig.countdownSeparatorColor || "#000000"} !important;
 			padding: 0 2px;
 			line-height: 1;
 		}
-		.smarter-countdown-unit-label {
-			font-size: 10px;
+		#${barDomId} .smarter-countdown-unit-label {
+			font-size: ${anyConfig.countdownLabelFontSize ?? 13}px !important;
 			font-weight: 600;
-			color: inherit;
+			color: ${anyConfig.countdownColor || config.textColor || "inherit"} !important;
 			margin-top: 2px;
 			text-align: center;
 			line-height: 1.1;
@@ -995,8 +1022,9 @@ export function renderPublicBar(config: BarConfig): string {
 				   </div>`
 		}
 		<div class="smarter-bar-actions" style="display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
+			${(isCountdownActive && (anyConfig.countdownButtonPosition || "left") === "left" && !isLeadFormActive && !isButtonInline) ? buttonHtml : ""}
 			${countdownHtml}
-			${isLeadFormActive ? "" : (isButtonInline ? "" : buttonHtml)}
+			${((!isCountdownActive || (anyConfig.countdownButtonPosition || "left") === "right") && !isLeadFormActive && !isButtonInline) ? buttonHtml : ""}
 			${closeHtml}
 		</div>
 	</div>
@@ -1679,6 +1707,32 @@ export function createPlugin(options = {}) {
 				methods: ["GET"],
 				handler: async () => {
 					return { success: true, config: getPublishedConfig(), bars: getPublishedBars() };
+				},
+			},
+			license: {
+				public: true,
+				methods: ["GET", "POST"],
+				request: { body: "json" },
+				handler: async (routeCtx: any) => {
+					let input = routeCtx.input;
+					if (!input && routeCtx.request && typeof routeCtx.request.json === "function") {
+						try { input = await routeCtx.request.json(); } catch {}
+					}
+					if (routeCtx.method === "POST" && input) {
+						if (input.licenseKey && typeof input.licenseKey === "string") {
+							const result = await activateFreemiusLicense(input.licenseKey);
+							if (result.success && result.license) {
+								saveLicenseState(result.license);
+								return { success: true, license: result.license };
+							}
+							return { success: false, error: result.error || "Activation failed" };
+						}
+						if (input.license && typeof input.license === "object") {
+							saveLicenseState(input.license);
+							return { success: true, license: input.license };
+						}
+					}
+					return { success: true, license: getLicenseState() };
 				},
 			},
 		},

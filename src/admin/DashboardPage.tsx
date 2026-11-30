@@ -11,6 +11,7 @@ import {
 	EnvelopeSimple,
 	ChartLine,
 	Check,
+	Crown,
 	X,
 	Lightning,
 	Tag,
@@ -30,6 +31,24 @@ export function DashboardPage() {
 	const [renameValue, setRenameValue] = useState("");
 	const [deletingBar, setDeletingBar] = useState<BarConfig | null>(null);
 	const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
+	const [isPro, setIsPro] = useState(false);
+
+	useEffect(() => {
+		try {
+			const saved = localStorage.getItem("emdash_smarter_bar_license");
+			if (saved) {
+				const parsed = JSON.parse(saved);
+				if (parsed && parsed.isPro) setIsPro(true);
+			}
+		} catch {}
+
+		fetch("/_emdash/api/plugins/smarter-announcement-bar/license")
+			.then((res) => res.json())
+			.then((data) => {
+				if (data?.license?.isPro) setIsPro(true);
+			})
+			.catch(() => {});
+	}, []);
 
 	// Remove padding from EmDash admin <main> container to fit full screen seamlessly
 	useEffect(() => {
@@ -259,6 +278,29 @@ export function DashboardPage() {
 						</p>
 					</div>
 					<div style={{ display: "flex", alignItems: "center", gap: "12px", flexShrink: 0 }}>
+						<a
+							href="/_emdash/admin/plugins/smarter-announcement-bar/pricing"
+							style={{
+								backgroundColor: isPro ? "#f0fdf4" : "#fefce8",
+								color: isPro ? "#15803d" : "#854d0e",
+								border: isPro ? "1px solid #bbf7d0" : "1px solid #fef08a",
+								padding: "8px 16px",
+								borderRadius: "8px",
+								fontWeight: "600",
+								textDecoration: "none",
+								fontSize: "13px",
+								display: "inline-flex",
+								alignItems: "center",
+								gap: "6px",
+								whiteSpace: "nowrap",
+								flexShrink: 0,
+								boxSizing: "border-box",
+								transition: "all 0.15s ease",
+							}}
+						>
+							<Crown size={15} weight="fill" style={{ color: isPro ? "#16a34a" : "#ca8a04" }} />
+							<span>{isPro ? "Pro Plan Active" : "Upgrade to Pro"}</span>
+						</a>
 						<a
 							href="/"
 							target="_blank"

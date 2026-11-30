@@ -1,5 +1,10 @@
 import type { SandboxedPlugin } from "emdash/plugin";
 import type { Block, BlockResponse } from "@emdash-cms/blocks/server";
+import {
+	type LicenseState,
+	defaultLicenseState,
+	activateFreemiusLicense,
+} from "./licensing";
 
 // ---------------------------------------------------------------------------
 // BAR STATE TYPES & DEFAULTS
@@ -32,6 +37,22 @@ export interface BarState {
 	fontSize: string;
 	padding: string;
 	customCss: string;
+
+	// Countdown Design
+	countdownButtonPosition?: string;
+	countdownTimerThemeStyle?: string;
+	countdownTimerThemeAnimation?: string;
+	countdownDigitFontSize?: number;
+	countdownLabelFontSize?: number;
+	countdownFontWeight?: string | number;
+	countdownFontFamily?: string;
+	countdownDigitBorderRadius?: number;
+	countdownMobileDigitFontSize?: number;
+	countdownMobileLabelFontSize?: number;
+	countdownBackgroundColor?: string;
+	countdownColor?: string;
+	countdownSeparatorHide?: boolean;
+	countdownSeparatorColor?: string;
 
 	// Step 3: Display Rules
 	devices: string[];
@@ -78,6 +99,20 @@ const defaultBarState: BarState = {
 	fontSize: "md",
 	padding: "normal",
 	customCss: "",
+	countdownButtonPosition: "left",
+	countdownTimerThemeStyle: "Style 1",
+	countdownTimerThemeAnimation: "none",
+	countdownDigitFontSize: 17,
+	countdownLabelFontSize: 13,
+	countdownFontWeight: "400",
+	countdownFontFamily: "Poppins",
+	countdownDigitBorderRadius: 5,
+	countdownMobileDigitFontSize: 12,
+	countdownMobileLabelFontSize: 13,
+	countdownBackgroundColor: "#ffffff",
+	countdownColor: "#000000",
+	countdownSeparatorHide: false,
+	countdownSeparatorColor: "#000000",
 
 	devices: ["desktop", "mobile"],
 	entryEffect: "none",
@@ -716,8 +751,70 @@ function comingSoonPage(area: string): Block[] {
 	];
 }
 
+function buildPricingBlocks(license?: LicenseState): Block[] {
+	const isPro = Boolean(license?.isPro);
+	return [
+		{ type: "header", text: "Plans & Pricing — Freemius Licensing" },
+		{
+			type: "section",
+			text: isPro
+				? `👑 Pro Subscription Active (${license?.planTitle || "Pro Plan"})`
+				: "Upgrade to Smarter Announcement Bar Pro to unlock urgency countdown timers, email lead forms, coupon copy badges, and advanced geo-targeting.",
+		},
+		{
+			type: "banner",
+			title: isPro ? "Active Plan: Pro" : "Free Plan Active",
+			description: isPro
+				? `Valid until: ${license?.validUntil || "Active"} | Registered to: ${license?.userEmail || "Licensed User"}`
+				: "You are currently on the Free tier (1 active announcement bar, static text).",
+			variant: isPro ? "alert" : "default",
+		},
+		{ type: "divider" },
+		{
+			type: "fields",
+			fields: [
+				{ label: "Pro Monthly", value: "$9/month — Unlimited bars, timers, lead capture, animations" },
+				{ label: "Pro Annual (Popular)", value: "$69/year — Save 36% + Geo & Device Targeting" },
+				{ label: "Lifetime", value: "$179 one-time — Unlimited sites & updates forever" },
+			],
+		},
+		{ type: "divider" },
+		{
+			type: "actions",
+			elements: isPro
+				? [
+						{
+							type: "button",
+							action_id: "deactivate-license",
+							label: "Deactivate Pro License",
+							style: "secondary",
+						},
+						{
+							type: "link",
+							label: "Go to Dashboard",
+							target: { kind: "plugin-page" as const, path: "/dashboard" },
+							appearance: "primary",
+						},
+				  ]
+				: [
+						{
+							type: "button",
+							action_id: "activate-test-license",
+							label: "Activate Test Pro License",
+							style: "primary",
+						},
+						{
+							type: "link",
+							label: "Go to Dashboard",
+							target: { kind: "plugin-page" as const, path: "/dashboard" },
+							appearance: "secondary",
+						},
+				  ],
+		},
+	];
+}
+
 const adminPagesMeta: Record<string, string> = {
-	"/pricing": "Plans",
 	"/bar-analytics": "Analytics",
 	"/contact-form-leads": "Contact",
 	"/faqs": "FAQs",
@@ -762,9 +859,12 @@ const plugin: SandboxedPlugin = {
 				let barState: BarState = { ...inMemoryBarState };
 				let activeTab: 1 | 2 | 3 = inMemoryActiveTab;
 				let previewDevice: "desktop" | "mobile" = inMemoryPreviewDevice;
+				let licenseState: LicenseState = defaultLicenseState;
 
 				if (ctx?.kv) {
 					try {
+						const storedLicense = await ctx.kv.get<LicenseState>("state:license");
+						if (storedLicense) licenseState = storedLicense;
 						const storedState = await ctx.kv.get<BarState>("state:bar_config");
 						if (storedState) {
 							barState = { ...defaultBarState, ...storedState };
@@ -1026,6 +1126,42 @@ const plugin: SandboxedPlugin = {
 					}
 
 					return { blocks: getBlocksForTab(activeTab, barState, previewDevice) };
+				}
+
+				if (pagePath === "/pricing") {
+					if (actionId === "activate-test-license") {
+						const testLicense: LicenseState = {
+							isPro: true,
+							licenseKey: "TEST-PRO-DEMO",
+							planTitle: "Pro Annual (Test Mode)",
+							billingCycle: "annual",
+							validUntil: "2027-12-31",
+							userEmail: "admin@example.com",
+							activatedAt: new Date().toISOString(),
+						};
+						if (ctx?.kv) {
+							try {
+								await ctx.kv.set("state:license", testLicense);
+							} catch {}
+						}
+						return {
+							blocks: buildPricingBlocks(testLicense),
+							toast: { message: "Test Pro license activated successfully!", type: "success" },
+						};
+					}
+					if (actionId === "deactivate-license") {
+						const resetLicense: LicenseState = { isPro: false };
+						if (ctx?.kv) {
+							try {
+								await ctx.kv.set("state:license", resetLicense);
+							} catch {}
+						}
+						return {
+							blocks: buildPricingBlocks(resetLicense),
+							toast: { message: "Pro license deactivated.", type: "info" },
+						};
+					}
+					return { blocks: buildPricingBlocks(licenseState) };
 				}
 
 				const area = adminPagesMeta[pagePath];

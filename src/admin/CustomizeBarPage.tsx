@@ -8,6 +8,7 @@ import {
 	CheckCircle,
 	Clock,
 	ClockCountdown,
+	Crown,
 	Desktop,
 	DeviceMobile,
 	EnvelopeSimple,
@@ -30,6 +31,7 @@ import {
 	WarningCircle,
 	X,
 } from "@phosphor-icons/react";
+import { type LicenseState, defaultLicenseState } from "../licensing";
 
 // ============================================================================
 // Types
@@ -130,6 +132,22 @@ export interface BarConfig {
 	customCss?: string;
 	fontSize: "sm" | "base" | "lg";
 	padding: "compact" | "normal" | "spacious";
+
+	// Countdown Design (Step 2)
+	countdownButtonPosition?: "left" | "right";
+	countdownTimerThemeStyle?: string;
+	countdownTimerThemeAnimation?: string;
+	countdownDigitFontSize?: number;
+	countdownLabelFontSize?: number;
+	countdownFontWeight?: string | number;
+	countdownFontFamily?: string;
+	countdownDigitBorderRadius?: number;
+	countdownMobileDigitFontSize?: number;
+	countdownMobileLabelFontSize?: number;
+	countdownBackgroundColor?: string;
+	countdownColor?: string;
+	countdownSeparatorHide?: boolean;
+	countdownSeparatorColor?: string;
 
 	// Step 3: Display Rules
 	devices: ("desktop" | "mobile")[];
@@ -254,6 +272,20 @@ const DEFAULT_CONFIG: BarConfig = {
 	customCss: ".smarter-annoucement-bar-front-container.smarter-annoucement-bar-form-wrapper.smarter-annoucement-bar-modal-content",
 	fontSize: "base",
 	padding: "normal",
+	countdownButtonPosition: "left",
+	countdownTimerThemeStyle: "Style 1",
+	countdownTimerThemeAnimation: "none",
+	countdownDigitFontSize: 17,
+	countdownLabelFontSize: 13,
+	countdownFontWeight: "400",
+	countdownFontFamily: "Poppins",
+	countdownDigitBorderRadius: 5,
+	countdownMobileDigitFontSize: 12,
+	countdownMobileLabelFontSize: 13,
+	countdownBackgroundColor: "#ffffff",
+	countdownColor: "#000000",
+	countdownSeparatorHide: false,
+	countdownSeparatorColor: "#000000",
 
 	// Step 3: Display Rules
 	devices: ["desktop", "mobile"],
@@ -846,6 +878,20 @@ function mergeDefaults(raw: any): BarConfig {
 		countdownTarget: (!raw.countdownTarget || raw.countdownTarget === "2026-10-25 11:16:55")
 			? getFutureDefaultTarget(7)
 			: raw.countdownTarget,
+		countdownButtonPosition: raw.countdownButtonPosition ?? DEFAULT_CONFIG.countdownButtonPosition,
+		countdownTimerThemeStyle: raw.countdownTimerThemeStyle ?? DEFAULT_CONFIG.countdownTimerThemeStyle,
+		countdownTimerThemeAnimation: raw.countdownTimerThemeAnimation ?? DEFAULT_CONFIG.countdownTimerThemeAnimation,
+		countdownDigitFontSize: raw.countdownDigitFontSize ?? DEFAULT_CONFIG.countdownDigitFontSize,
+		countdownLabelFontSize: raw.countdownLabelFontSize ?? DEFAULT_CONFIG.countdownLabelFontSize,
+		countdownFontWeight: raw.countdownFontWeight ?? DEFAULT_CONFIG.countdownFontWeight,
+		countdownFontFamily: raw.countdownFontFamily ?? DEFAULT_CONFIG.countdownFontFamily,
+		countdownDigitBorderRadius: raw.countdownDigitBorderRadius ?? DEFAULT_CONFIG.countdownDigitBorderRadius,
+		countdownMobileDigitFontSize: raw.countdownMobileDigitFontSize ?? DEFAULT_CONFIG.countdownMobileDigitFontSize,
+		countdownMobileLabelFontSize: raw.countdownMobileLabelFontSize ?? DEFAULT_CONFIG.countdownMobileLabelFontSize,
+		countdownBackgroundColor: raw.countdownBackgroundColor ?? DEFAULT_CONFIG.countdownBackgroundColor,
+		countdownColor: raw.countdownColor ?? DEFAULT_CONFIG.countdownColor,
+		countdownSeparatorHide: raw.countdownSeparatorHide ?? DEFAULT_CONFIG.countdownSeparatorHide,
+		countdownSeparatorColor: raw.countdownSeparatorColor ?? DEFAULT_CONFIG.countdownSeparatorColor,
 		languageTargetingEnabled: raw.languageTargetingEnabled ?? DEFAULT_CONFIG.languageTargetingEnabled,
 		languageTargeting: Array.isArray(raw.languageTargeting) ? raw.languageTargeting : DEFAULT_CONFIG.languageTargeting,
 	};
@@ -854,6 +900,52 @@ function mergeDefaults(raw: any): BarConfig {
 export function CustomizeBarPage() {
 	// Navigation & step state
 	const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
+	const [license, setLicense] = useState<LicenseState>(() => {
+		try {
+			const saved = localStorage.getItem("emdash_smarter_bar_license");
+			return saved ? JSON.parse(saved) : defaultLicenseState;
+		} catch {
+			return defaultLicenseState;
+		}
+	});
+
+	useEffect(() => {
+		fetch("/_emdash/api/plugins/smarter-announcement-bar/license")
+			.then((res) => res.json())
+			.then((data) => {
+				if (data && data.license) {
+					setLicense(data.license);
+					localStorage.setItem("emdash_smarter_bar_license", JSON.stringify(data.license));
+				}
+			})
+			.catch(() => {});
+	}, []);
+
+	const ProBadge = () => (
+		<a
+			href="/_emdash/admin/plugins/smarter-announcement-bar/pricing"
+			onClick={(e) => e.stopPropagation()}
+			style={{
+				display: "inline-flex",
+				alignItems: "center",
+				gap: "4px",
+				padding: "2px 7px",
+				borderRadius: "9999px",
+				fontSize: "10px",
+				fontWeight: "700",
+				background: "#fef3c7",
+				color: "#92400e",
+				border: "1px solid #fcd34d",
+				textDecoration: "none",
+				marginLeft: "8px",
+				verticalAlign: "middle",
+			}}
+			title="Pro Feature - Click to view plans"
+		>
+			<Crown size={11} weight="fill" style={{ color: "#d97706" }} />
+			<span>PRO</span>
+		</a>
+	);
 	const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
 	const [previewDismissed, setPreviewDismissed] = useState(false);
 	const [previewThankYouShown, setPreviewThankYouShown] = useState(false);
@@ -3768,51 +3860,196 @@ export function CustomizeBarPage() {
 
 							{/* Right Actions: Countdown Timer + CTA Button + Close Button */}
 							<div className="preview-right-actions" style={{ display: "flex", alignItems: "center", gap: "10px", flexShrink: 0 }}>
+								{/* Left of the time CTA button */}
+								{Boolean(
+									config.countdownEnabled &&
+									(config.countdownButtonPosition ?? "left") === "left" &&
+									!config.buttonPositionRelative &&
+									!config.leadFormEnabled
+								) && renderPreviewCtaButton()}
+
 								{config.countdownEnabled && (
-									<div className="smarter-countdown-root" style={{ display: "inline-flex", alignItems: "center", gap: "3px", userSelect: "none", color: config.textColor || "#000000" }}>
+									<div
+										className="smarter-countdown-root"
+										style={{
+											display: "inline-flex",
+											alignItems: "center",
+											gap: "3px",
+											userSelect: "none",
+											fontFamily: config.countdownFontFamily ? `${config.countdownFontFamily}, sans-serif` : "inherit",
+										}}
+									>
+										{/* Days */}
 										<div className="smarter-countdown-unit" style={{ display: "inline-flex", flexDirection: "column", alignItems: "center" }}>
 											<div className="smarter-countdown-digits" style={{ display: "inline-flex", gap: "2px" }}>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.days[0] || "0"}</span>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.days[1] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.days[0] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.days[1] || "0"}</span>
 											</div>
 											{!config.countdownHideLabels && (
-												<span className="smarter-countdown-unit-label" style={{ fontSize: "10px", fontWeight: 600, marginTop: "2px", lineHeight: 1.1, color: "inherit" }}>
+												<span className="smarter-countdown-unit-label" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileLabelFontSize ?? 13}px` : `${config.countdownLabelFontSize ?? 13}px`,
+													color: config.countdownColor || config.textColor || "inherit",
+													fontWeight: 600,
+													marginTop: "2px",
+													lineHeight: 1.1,
+												}}>
 													{config.countdownDaysLabel || "Days"}
 												</span>
 											)}
 										</div>
-										<span className="smarter-countdown-colon" style={{ height: "22px", display: "inline-flex", alignItems: "center", fontWeight: 700, padding: "0 2px", color: "inherit" }}>:</span>
+
+										{/* Colon 1 */}
+										<span className="smarter-countdown-colon" style={{
+											display: config.countdownSeparatorHide ? "none" : "inline-flex",
+											alignItems: "center",
+											fontWeight: Number(config.countdownFontWeight) || 700,
+											fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+											color: config.countdownSeparatorColor || "#000000",
+											height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+											padding: "0 2px",
+											lineHeight: 1,
+										}}>:</span>
+
+										{/* Hours */}
 										<div className="smarter-countdown-unit" style={{ display: "inline-flex", flexDirection: "column", alignItems: "center" }}>
 											<div className="smarter-countdown-digits" style={{ display: "inline-flex", gap: "2px" }}>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.hours[0] || "0"}</span>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.hours[1] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.hours[0] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.hours[1] || "0"}</span>
 											</div>
 											{!config.countdownHideLabels && (
-												<span className="smarter-countdown-unit-label" style={{ fontSize: "10px", fontWeight: 600, marginTop: "2px", lineHeight: 1.1, color: "inherit" }}>
+												<span className="smarter-countdown-unit-label" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileLabelFontSize ?? 13}px` : `${config.countdownLabelFontSize ?? 13}px`,
+													color: config.countdownColor || config.textColor || "inherit",
+													fontWeight: 600,
+													marginTop: "2px",
+													lineHeight: 1.1,
+												}}>
 													{config.countdownHoursLabel || "Hours"}
 												</span>
 											)}
 										</div>
-										<span className="smarter-countdown-colon" style={{ height: "22px", display: "inline-flex", alignItems: "center", fontWeight: 700, padding: "0 2px", color: "inherit" }}>:</span>
+
+										{/* Colon 2 */}
+										<span className="smarter-countdown-colon" style={{
+											display: config.countdownSeparatorHide ? "none" : "inline-flex",
+											alignItems: "center",
+											fontWeight: Number(config.countdownFontWeight) || 700,
+											fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+											color: config.countdownSeparatorColor || "#000000",
+											height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+											padding: "0 2px",
+											lineHeight: 1,
+										}}>:</span>
+
+										{/* Minutes */}
 										<div className="smarter-countdown-unit" style={{ display: "inline-flex", flexDirection: "column", alignItems: "center" }}>
 											<div className="smarter-countdown-digits" style={{ display: "inline-flex", gap: "2px" }}>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.minutes[0] || "0"}</span>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.minutes[1] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.minutes[0] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.minutes[1] || "0"}</span>
 											</div>
 											{!config.countdownHideLabels && (
-												<span className="smarter-countdown-unit-label" style={{ fontSize: "10px", fontWeight: 600, marginTop: "2px", lineHeight: 1.1, color: "inherit" }}>
+												<span className="smarter-countdown-unit-label" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileLabelFontSize ?? 13}px` : `${config.countdownLabelFontSize ?? 13}px`,
+													color: config.countdownColor || config.textColor || "inherit",
+													fontWeight: 600,
+													marginTop: "2px",
+													lineHeight: 1.1,
+												}}>
 													{config.countdownMinutesLabel || "Minutes"}
 												</span>
 											)}
 										</div>
-										<span className="smarter-countdown-colon" style={{ height: "22px", display: "inline-flex", alignItems: "center", fontWeight: 700, padding: "0 2px", color: "inherit" }}>:</span>
+
+										{/* Colon 3 */}
+										<span className="smarter-countdown-colon" style={{
+											display: config.countdownSeparatorHide ? "none" : "inline-flex",
+											alignItems: "center",
+											fontWeight: Number(config.countdownFontWeight) || 700,
+											fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+											color: config.countdownSeparatorColor || "#000000",
+											height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+											padding: "0 2px",
+											lineHeight: 1,
+										}}>:</span>
+
+										{/* Seconds */}
 										<div className="smarter-countdown-unit" style={{ display: "inline-flex", flexDirection: "column", alignItems: "center" }}>
 											<div className="smarter-countdown-digits" style={{ display: "inline-flex", gap: "2px" }}>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.seconds[0] || "0"}</span>
-												<span className="smarter-countdown-digit-box">{countdownRemaining.seconds[1] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.seconds[0] || "0"}</span>
+												<span className="smarter-countdown-digit-box" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileDigitFontSize ?? 12}px` : `${config.countdownDigitFontSize ?? 17}px`,
+													fontWeight: Number(config.countdownFontWeight) || 400,
+													borderRadius: `${config.countdownDigitBorderRadius ?? 5}px`,
+													backgroundColor: config.countdownBackgroundColor || "#ffffff",
+													color: config.countdownColor || "#000000",
+													minWidth: previewDevice === "mobile" ? `${Math.max(12, (config.countdownMobileDigitFontSize ?? 12) + 2)}px` : `${Math.max(14, (config.countdownDigitFontSize ?? 17) + 2)}px`,
+													height: previewDevice === "mobile" ? `${Math.max(16, Math.round((config.countdownMobileDigitFontSize ?? 12) * 1.35))}px` : `${Math.max(18, Math.round((config.countdownDigitFontSize ?? 17) * 1.35))}px`,
+												}}>{countdownRemaining.seconds[1] || "0"}</span>
 											</div>
 											{!config.countdownHideLabels && (
-												<span className="smarter-countdown-unit-label" style={{ fontSize: "10px", fontWeight: 600, marginTop: "2px", lineHeight: 1.1, color: "inherit" }}>
+												<span className="smarter-countdown-unit-label" style={{
+													fontSize: previewDevice === "mobile" ? `${config.countdownMobileLabelFontSize ?? 13}px` : `${config.countdownLabelFontSize ?? 13}px`,
+													color: config.countdownColor || config.textColor || "inherit",
+													fontWeight: 600,
+													marginTop: "2px",
+													lineHeight: 1.1,
+												}}>
 													{config.countdownSecondsLabel || "Seconds"}
 												</span>
 											)}
@@ -3820,8 +4057,12 @@ export function CustomizeBarPage() {
 									</div>
 								)}
 
-								{/* Show CTA Button if device enabled, not inline, not lead form (since lead form includes it inline), and not displaying thank you or revealed coupon state */}
-								{!config.buttonPositionRelative && !config.leadFormEnabled && renderPreviewCtaButton()}
+								{/* Right of the timer CTA button (or when countdown disabled) */}
+								{Boolean(
+									(!config.countdownEnabled || (config.countdownButtonPosition ?? "left") === "right") &&
+									!config.buttonPositionRelative &&
+									!config.leadFormEnabled
+								) && renderPreviewCtaButton()}
 
 								{/* Show Close Icon if device enabled */}
 								{config.closeButtonDevices.includes(previewDevice) && (
@@ -4715,6 +4956,7 @@ export function CustomizeBarPage() {
 								<div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
 									<Clock size={20} weight="regular" style={{ color: "#374151" }} />
 									<h2 className="card-title">Countdown</h2>
+									{!license.isPro && <ProBadge />}
 								</div>
 								<label className="switch-root" aria-label="Toggle Countdown">
 									<div className={`switch-track ${config.countdownEnabled ? "on" : ""}`}>
@@ -4933,6 +5175,7 @@ export function CustomizeBarPage() {
 								<div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
 									<EnvelopeSimple size={20} weight="bold" style={{ color: "#2563eb" }} />
 									<h2 className="card-title">Contact Lead Form</h2>
+									{!license.isPro && <ProBadge />}
 								</div>
 								<label className="switch-root" aria-label="Toggle Contact Lead Form">
 									<div className={`switch-track ${config.leadFormEnabled ? "on" : ""}`}>
@@ -5145,6 +5388,7 @@ export function CustomizeBarPage() {
 								<div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
 									<Tag size={20} weight="regular" style={{ color: "#64748b" }} />
 									<h2 className="card-title" style={{ fontSize: "16px", fontWeight: 700, margin: 0 }}>Discount</h2>
+									{!license.isPro && <ProBadge />}
 								</div>
 								<label className="switch-root" aria-label="Toggle Discount">
 									<div className={`switch-track ${config.discountEnabled ? "on" : ""}`}>
@@ -6149,9 +6393,302 @@ export function CustomizeBarPage() {
 							</div>
 						</div>
 
+						{/* Card: Countdown (Visible only when Countdown is enabled from Customize Bar) */}
+						{config.countdownEnabled && (
+							<div className="editor-card">
+								<div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "4px" }}>
+									<Clock size={20} weight="regular" style={{ color: "#374151" }} />
+									<h2 className="card-title" style={{ margin: 0 }}>Countdown</h2>
+								</div>
+								<p className="card-subtitle" style={{ margin: "4px 0 16px 0" }}>
+									Add a countdown timer element to your Bar to increase conversion rate, announce flash sales, and more.
+								</p>
+
+								{/* Row 1: Button Position */}
+								<div className="form-row">
+									<div className="row-label-col">
+										<HelpTooltip content="Choose whether the button appears to the left of the countdown timer or to the right of the timer." />
+										<span>Button Position</span>
+									</div>
+									<div className="row-control-col">
+										<div className="option-button-group" role="radiogroup" aria-label="Button Position">
+											<button
+												type="button"
+												className={`option-pill-btn ${(config.countdownButtonPosition ?? "left") === "left" ? "selected" : ""}`}
+												onClick={() => update("countdownButtonPosition", "left")}
+											>
+												<span>Left of the time</span>
+												{(config.countdownButtonPosition ?? "left") === "left" && (
+													<span className="pill-checkmark-badge"><Check size={11} weight="bold" /></span>
+												)}
+											</button>
+											<button
+												type="button"
+												className={`option-pill-btn ${(config.countdownButtonPosition ?? "left") === "right" ? "selected" : ""}`}
+												onClick={() => update("countdownButtonPosition", "right")}
+											>
+												<span>Right of the timer</span>
+												{(config.countdownButtonPosition ?? "left") === "right" && (
+													<span className="pill-checkmark-badge"><Check size={11} weight="bold" /></span>
+												)}
+											</button>
+										</div>
+									</div>
+								</div>
+
+								{/* Row 2: Timer Theme (Style + Animation) */}
+								<div className="form-row">
+									<label className="row-label-col">
+										Timer Theme
+									</label>
+									<div className="row-control-col" style={{ display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "flex-end" }}>
+										<div style={{ minWidth: "160px", flex: 1 }}>
+											<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+												Style
+											</label>
+											<select
+												className="text-field-select"
+												value={config.countdownTimerThemeStyle || "Style 1"}
+												onChange={(e) => update("countdownTimerThemeStyle", e.target.value)}
+											>
+												<option value="Style 1">Style 1</option>
+												<option value="Style 2">Style 2</option>
+												<option value="Style 3">Style 3</option>
+											</select>
+										</div>
+										<div style={{ minWidth: "160px", flex: 1 }}>
+											<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+												Animation
+											</label>
+											<select
+												className="text-field-select"
+												value={config.countdownTimerThemeAnimation || "none"}
+												onChange={(e) => update("countdownTimerThemeAnimation", e.target.value)}
+											>
+												<option value="none">none</option>
+												<option value="pulse">pulse</option>
+												<option value="bounce">bounce</option>
+												<option value="flash">flash</option>
+											</select>
+										</div>
+									</div>
+								</div>
+
+								{/* Row 3: Font Style */}
+								<div className="form-row">
+									<label className="row-label-col">
+										Font Style
+									</label>
+									<div className="row-control-col">
+										<div style={{ display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "flex-end", marginBottom: "14px" }}>
+											<div style={{ width: "140px" }}>
+												<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+													DigitFontSize
+												</label>
+												<div className="input-group-px">
+													<input
+														type="number"
+														min={8}
+														max={48}
+														className="input-px-field"
+														value={config.countdownDigitFontSize ?? 17}
+														onChange={(e) => update("countdownDigitFontSize", parseInt(e.target.value, 10) || 17)}
+													/>
+													<span className="input-addon-px">px</span>
+												</div>
+											</div>
+											<div style={{ width: "140px" }}>
+												<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+													LabelFontSize
+												</label>
+												<div className="input-group-px">
+													<input
+														type="number"
+														min={8}
+														max={36}
+														className="input-px-field"
+														value={config.countdownLabelFontSize ?? 13}
+														onChange={(e) => update("countdownLabelFontSize", parseInt(e.target.value, 10) || 13)}
+													/>
+													<span className="input-addon-px">px</span>
+												</div>
+											</div>
+											<div style={{ minWidth: "140px", flex: 1 }}>
+												<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+													FontWeight
+												</label>
+												<select
+													className="text-field-select"
+													value={String(config.countdownFontWeight ?? "400")}
+													onChange={(e) => update("countdownFontWeight", e.target.value)}
+												>
+													<option value="300">300</option>
+													<option value="400">400</option>
+													<option value="500">500</option>
+													<option value="600">600</option>
+													<option value="700">700</option>
+													<option value="800">800</option>
+												</select>
+											</div>
+										</div>
+
+										<div style={{ display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "flex-end" }}>
+											<div style={{ minWidth: "180px", flex: 1 }}>
+												<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+													FontFamily
+												</label>
+												<select
+													className="text-field-select"
+													value={config.countdownFontFamily || "Poppins"}
+													onChange={(e) => update("countdownFontFamily", e.target.value)}
+												>
+													<option value="Poppins">Poppins</option>
+													<option value="Arial">Arial</option>
+													<option value="Helvetica">Helvetica</option>
+													<option value="Inter">Inter</option>
+													<option value="Roboto">Roboto</option>
+													<option value="Georgia">Georgia</option>
+													<option value="'Times New Roman'">Times New Roman</option>
+													<option value="Tahoma">Tahoma</option>
+													<option value="'Trebuchet MS'">Trebuchet MS</option>
+													<option value="Verdana">Verdana</option>
+													<option value="system-ui">System UI</option>
+												</select>
+											</div>
+											<div style={{ width: "160px" }}>
+												<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+													DigitBorderRadius
+												</label>
+												<div className="input-group-px">
+													<input
+														type="number"
+														min={0}
+														max={30}
+														className="input-px-field"
+														value={config.countdownDigitBorderRadius ?? 5}
+														onChange={(e) => update("countdownDigitBorderRadius", parseInt(e.target.value, 10) ?? 5)}
+													/>
+													<span className="input-addon-px">px</span>
+												</div>
+											</div>
+										</div>
+									</div>
+								</div>
+
+								{/* Row 4: Mobile FontSize */}
+								<div className="form-row">
+									<label className="row-label-col">
+										Mobile FontSize
+									</label>
+									<div className="row-control-col" style={{ display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "flex-end" }}>
+										<div style={{ width: "140px" }}>
+											<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+												DigitFontSize
+											</label>
+											<div className="input-group-px">
+												<input
+													type="number"
+													min={8}
+													max={36}
+													className="input-px-field"
+													value={config.countdownMobileDigitFontSize ?? 12}
+													onChange={(e) => update("countdownMobileDigitFontSize", parseInt(e.target.value, 10) || 12)}
+												/>
+												<span className="input-addon-px">px</span>
+											</div>
+										</div>
+										<div style={{ width: "140px" }}>
+											<label style={{ display: "block", fontSize: "12px", color: "var(--text-muted)", marginBottom: "6px" }}>
+												LabelFontSize
+											</label>
+											<div className="input-group-px">
+												<input
+													type="number"
+													min={8}
+													max={36}
+													className="input-px-field"
+													value={config.countdownMobileLabelFontSize ?? 13}
+													onChange={(e) => update("countdownMobileLabelFontSize", parseInt(e.target.value, 10) || 13)}
+												/>
+												<span className="input-addon-px">px</span>
+											</div>
+										</div>
+									</div>
+								</div>
+
+								{/* Row 5: Background Color */}
+								<div className="form-row">
+									<div className="row-label-col">
+										<HelpTooltip content="Choose the background color for countdown timer digit boxes." />
+										<span>Background Color</span>
+									</div>
+									<div className="row-control-col">
+										<ColorCirclePicker
+											id="countdown-bg-color"
+											color={config.countdownBackgroundColor || "#ffffff"}
+											onChange={(c) => update("countdownBackgroundColor", c)}
+										/>
+									</div>
+								</div>
+
+								{/* Row 6: Color */}
+								<div className="form-row">
+									<div className="row-label-col">
+										<HelpTooltip content="Choose the text color for countdown timer digits and labels." />
+										<span>Color</span>
+									</div>
+									<div className="row-control-col">
+										<ColorCirclePicker
+											id="countdown-color"
+											color={config.countdownColor || "#000000"}
+											onChange={(c) => update("countdownColor", c)}
+										/>
+									</div>
+								</div>
+
+								{/* Row 7: Separator Hide */}
+								<div className="form-row">
+									<label className="row-label-col">
+										Separator Hide
+									</label>
+									<div className="row-control-col">
+										<label className="switch-root" aria-label="Toggle Separator Hide">
+											<div className={`switch-track ${config.countdownSeparatorHide ? "on" : ""}`}>
+												<div className="switch-thumb" />
+											</div>
+											<span className="switch-label-text">{config.countdownSeparatorHide ? "ON" : "OFF"}</span>
+											<input
+												type="checkbox"
+												checked={Boolean(config.countdownSeparatorHide)}
+												onChange={(e) => update("countdownSeparatorHide", e.target.checked)}
+												style={{ display: "none" }}
+											/>
+										</label>
+									</div>
+								</div>
+
+								{/* Row 8: Separator Color */}
+								<div className="form-row">
+									<label className="row-label-col" htmlFor="countdown-separator-color">
+										Separator Color
+									</label>
+									<div className="row-control-col">
+										<ColorCirclePicker
+											id="countdown-separator-color"
+											color={config.countdownSeparatorColor || "#000000"}
+											onChange={(c) => update("countdownSeparatorColor", c)}
+										/>
+									</div>
+								</div>
+							</div>
+						)}
+
 						{/* Card 4: Custom Css */}
 						<div className="editor-card">
-							<h2 className="card-title">Custom Css</h2>
+							<div style={{ display: "flex", alignItems: "center" }}>
+								<h2 className="card-title">Custom Css</h2>
+								{!license.isPro && <ProBadge />}
+							</div>
 							<p className="card-subtitle">
 								The Custom CSS option allows you to apply your own styles to customize the appearance and behavior of Announcement bar elements as per your needs.
 							</p>
