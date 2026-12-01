@@ -20,6 +20,7 @@ import {
 	Sparkle,
 } from "@phosphor-icons/react";
 import type { BarConfig } from "./CustomizeBarPage";
+import { emdashApiFetch, useLicense } from "./useLicense";
 
 const STORAGE_KEY_BARS = "emdash_smarter_bars";
 const STORAGE_KEY_PUBLISHED = "emdash_smarter_bar_published";
@@ -31,24 +32,7 @@ export function DashboardPage() {
 	const [renameValue, setRenameValue] = useState("");
 	const [deletingBar, setDeletingBar] = useState<BarConfig | null>(null);
 	const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
-	const [isPro, setIsPro] = useState(false);
-
-	useEffect(() => {
-		try {
-			const saved = localStorage.getItem("emdash_smarter_bar_license");
-			if (saved) {
-				const parsed = JSON.parse(saved);
-				if (parsed && parsed.isPro) setIsPro(true);
-			}
-		} catch {}
-
-		fetch("/_emdash/api/plugins/smarter-announcement-bar/license")
-			.then((res) => res.json())
-			.then((data) => {
-				if (data?.license?.isPro) setIsPro(true);
-			})
-			.catch(() => {});
-	}, []);
+	const { isPro, canUse } = useLicense();
 
 	// Remove padding from EmDash admin <main> container to fit full screen seamlessly
 	useEffect(() => {
@@ -87,7 +71,7 @@ export function DashboardPage() {
 
 			// Check server API to get latest synced counts (views, clicks, leads)
 			try {
-				const res = await fetch("/_emdash/api/plugins/smarter-announcement-bar/config");
+				const res = await emdashApiFetch("/config");
 				const json = await res.json();
 				const serverBars = json?.data?.bars || json?.bars;
 				if (Array.isArray(serverBars) && serverBars.length > 0) {
@@ -133,54 +117,51 @@ export function DashboardPage() {
 	}, []);
 
 	// Save bars helper (updates state, localStorage, and server API)
-	const saveBars = async (newBars: BarConfig[]) => {
-		setBars(newBars);
+	const saveBars = async (newBars: BarConfig[]): Promise<{ ok: boolean; error?: string }> => {
 		const anyEnabled = newBars.find((b) => b.enabled);
 		const toPublish = anyEnabled
 			? { ...anyEnabled }
 			: { ...(newBars[0] || {}), enabled: false };
 
 		try {
+			const res = await emdashApiFetch("/publish", {
+				method: "POST",
+				body: JSON.stringify({ bar: toPublish, bars: newBars }),
+			});
+			const json = await res.json().catch(() => null);
+			const payload = json?.data ?? json;
+			if (!res.ok || payload?.success === false) {
+				return {
+					ok: false,
+					error: payload?.error || json?.error?.message || "Failed to save bar changes.",
+				};
+			}
+		} catch {
+			return { ok: false, error: "Failed to reach server to save bar changes." };
+		}
+
+		setBars(newBars);
+		try {
 			localStorage.setItem(STORAGE_KEY_BARS, JSON.stringify(newBars));
 			localStorage.setItem(STORAGE_KEY_PUBLISHED, JSON.stringify(toPublish));
 		} catch {
 			// ignore
 		}
-
-		// Immediately publish active state to public site endpoint
-		try {
-			await fetch("/_emdash/api/plugins/smarter-announcement-bar/publish", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ bar: toPublish, bars: newBars }),
-			});
-		} catch {
-			// ignore
-		}
-
-		try {
-			await fetch("/_emdash/api/plugins/smarter-announcement-bar/bars", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ bars: newBars }),
-			});
-		} catch {
-			// ignore
-		}
+		return { ok: true };
 	};
 
 	// Toggle status
-	const handleToggleStatus = (id?: string) => {
+	const handleToggleStatus = async (id?: string) => {
 		if (!id) return;
 		const target = bars.find((b) => b.id === id);
 		if (!target) return;
 		const nextState = !target.enabled;
 
-		if (!isPro && nextState) {
+		if (!canUse("unlimited_bars") && nextState) {
 			const currentlyActiveCount = bars.filter((b) => b.enabled && b.id !== id).length;
 			if (currentlyActiveCount >= 1) {
 				setToast({
-					message: "🔒 Free tier allows 1 active announcement bar. Upgrade to Pro on the Plans page to enable unlimited bars!",
+					message: "Free tier allows 1 active announcement bar across the site. Upgrade to Pro on the Plans page to enable multiple bars.",
 					type: "error",
 				});
 				return;
@@ -188,7 +169,14 @@ export function DashboardPage() {
 		}
 
 		const updated = bars.map((b) => (b.id === id ? { ...b, enabled: nextState } : b));
-		saveBars(updated);
+		const result = await saveBars(updated);
+		if (!result.ok) {
+			setToast({
+				message: result.error || "Unable to update bar status.",
+				type: "error",
+			});
+			return;
+		}
 		setToast({
 			message: `"${target.name}" is now ${nextState ? "active (ON)" : "disabled (OFF)"}.`,
 			type: nextState ? "success" : "info",

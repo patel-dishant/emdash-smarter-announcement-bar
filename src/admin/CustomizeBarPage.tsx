@@ -31,7 +31,8 @@ import {
 	WarningCircle,
 	X,
 } from "@phosphor-icons/react";
-import { type LicenseState, defaultLicenseState } from "../licensing";
+import { validateBarForEntitlement, isCouponAction } from "../licensing";
+import { emdashApiFetch, useLicense } from "./useLicense";
 
 // ============================================================================
 // Types
@@ -901,26 +902,7 @@ export function CustomizeBarPage() {
 	// Navigation & step state
 	const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
 	const [upgradeModalFeature, setUpgradeModalFeature] = useState<string | null>(null);
-	const [license, setLicense] = useState<LicenseState>(() => {
-		try {
-			const saved = localStorage.getItem("emdash_smarter_bar_license");
-			return saved ? JSON.parse(saved) : defaultLicenseState;
-		} catch {
-			return defaultLicenseState;
-		}
-	});
-
-	useEffect(() => {
-		fetch("/_emdash/api/plugins/smarter-announcement-bar/license")
-			.then((res) => res.json())
-			.then((data) => {
-				if (data && data.license) {
-					setLicense(data.license);
-					localStorage.setItem("emdash_smarter_bar_license", JSON.stringify(data.license));
-				}
-			})
-			.catch(() => {});
-	}, []);
+	const { license, canUse } = useLicense();
 
 	const ProBadge = () => (
 		<a
@@ -1051,9 +1033,10 @@ export function CustomizeBarPage() {
 		const barId = urlParams ? urlParams.get("id") : null;
 		if (barId === "new") return;
 
-		fetch("/_emdash/api/plugins/smarter-announcement-bar/bars")
+		emdashApiFetch("/bars")
 			.then((res) => res.json())
-			.then((data) => {
+			.then((json) => {
+				const data = json?.data ?? json;
 				if (data && data.success && Array.isArray(data.bars) && data.bars.length > 0) {
 					try {
 						localStorage.setItem(STORAGE_KEY_BARS, JSON.stringify(data.bars));
@@ -1650,9 +1633,8 @@ export function CustomizeBarPage() {
 			} else {
 				barsList = [config];
 			}
-			fetch("/_emdash/api/plugins/smarter-announcement-bar/bars", {
+			emdashApiFetch("/bars", {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ bar: config, bars: barsList }),
 			}).catch(() => {});
 		} catch {}
@@ -1675,20 +1657,15 @@ export function CustomizeBarPage() {
 			return;
 		}
 
-		if (!license.isPro) {
-			if (config.countdownEnabled || config.leadFormEnabled || config.discountEnabled) {
-				const lockedName = config.countdownEnabled
-					? "Countdown Timers"
-					: config.leadFormEnabled
-					? "Contact Lead Forms"
-					: "Coupon & Discounts";
-				setToast({
-					message: `🔒 ${lockedName} require an active Pro license to publish. Please upgrade your plan.`,
-					type: "error",
-				});
-				setUpgradeModalFeature(lockedName);
-				return;
-			}
+		const policyCheck = validateBarForEntitlement(config, license);
+		if (!policyCheck.allowed) {
+			const lockedName = policyCheck.violations[0];
+			setToast({
+				message: `🔒 ${lockedName} require an active Pro license to publish. Please upgrade your plan.`,
+				type: "error",
+			});
+			setUpgradeModalFeature(lockedName);
+			return;
 		}
 
 		setStatus("publishing");
@@ -1733,14 +1710,16 @@ export function CustomizeBarPage() {
 				});
 			}
 
-			// When a bar is published as active, disable other bars with the same placement (top/bottom)
-			// so the newly saved bar is reliably displayed without conflicts
+			// When a bar is published as active on Free tier, enforce max 1 active bar across the entire site.
+			// On Pro, disable conflicting bars at the same position.
 			if (toPublish.enabled) {
-				barsList = barsList.map((b) =>
-					(b.id !== toPublish.id && b.position === toPublish.position)
-						? { ...b, enabled: false }
-						: b
-				);
+				barsList = barsList.map((b) => {
+					if (b.id === toPublish.id) return b;
+					if (!canUse("unlimited_bars")) {
+						return { ...b, enabled: false };
+					}
+					return b.position === toPublish.position ? { ...b, enabled: false } : b;
+				});
 			}
 
 			// Persist to local storage & clear any test dismissal flags
@@ -1757,24 +1736,15 @@ export function CustomizeBarPage() {
 			} catch {}
 
 			// Persist to server API route so public site can render it
-			const res = await fetch("/_emdash/api/plugins/smarter-announcement-bar/publish", {
+			const res = await emdashApiFetch("/publish", {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ bar: toPublish, bars: barsList }),
 			});
-			const resData = await res.json().catch(() => null);
+			const json = await res.json().catch(() => null);
+			const resData = json?.data ?? json;
 			if (!res.ok || (resData && resData.success === false)) {
-				throw new Error(resData?.error || "Server endpoint returned an error");
+				throw new Error(resData?.error || json?.error?.message || "Server endpoint returned an error");
 			}
-
-			// Also sync to bars endpoint
-			try {
-				await fetch("/_emdash/api/plugins/smarter-announcement-bar/bars", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ bar: toPublish, bars: barsList }),
-				});
-			} catch {}
 
 			setConfig(toPublish);
 			setStatus("published");
@@ -4781,14 +4751,22 @@ export function CustomizeBarPage() {
 							{/* Row: Attention Effect */}
 							<div className="form-row">
 								<label className="row-label-col" htmlFor="attention-effect-select">
-									Attention Effect
+									<span>Attention Effect</span>
+									{!canUse("attention_effects") && <ProBadge />}
 								</label>
 								<div className="row-control-col">
 									<select
 										id="attention-effect-select"
 										className="text-field-select"
 										value={config.attentionEffect}
-										onChange={(e) => update("attentionEffect", e.target.value as any)}
+										onChange={(e) => {
+											const val = e.target.value as any;
+											if (val !== "none" && !canUse("attention_effects")) {
+												setUpgradeModalFeature("Attention Animations");
+												return;
+											}
+											update("attentionEffect", val);
+										}}
 									>
 										<option value="none">None</option>
 										<option value="flash">Flash</option>
@@ -4814,7 +4792,11 @@ export function CustomizeBarPage() {
 										value={config.actionOnClick}
 										onChange={(e) => {
 											const val = e.target.value as any;
-											if (val === "show_coupon") {
+											if (isCouponAction(val)) {
+												if (!canUse("coupon_discount")) {
+													setUpgradeModalFeature("Coupon & Discount Codes");
+													return;
+												}
 												setConfig((prev) => ({
 													...prev,
 													actionOnClick: val,
@@ -4974,7 +4956,7 @@ export function CustomizeBarPage() {
 								<div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
 									<Clock size={20} weight="regular" style={{ color: "#374151" }} />
 									<h2 className="card-title">Countdown</h2>
-									{!license.isPro && <ProBadge />}
+									{!canUse("countdown_timer") && <ProBadge />}
 								</div>
 								<label className="switch-root" aria-label="Toggle Countdown">
 									<div className={`switch-track ${config.countdownEnabled ? "on" : ""}`}>
@@ -4985,8 +4967,8 @@ export function CustomizeBarPage() {
 										type="checkbox"
 										checked={config.countdownEnabled}
 										onChange={(e) => {
-											if (!license.isPro && !config.countdownEnabled) {
-												setUpgradeModalFeature("Flash Sale Countdown Timers");
+											if (!canUse("countdown_timer") && !config.countdownEnabled) {
+												setUpgradeModalFeature("Countdown Timers");
 												return;
 											}
 											const checked = e.target.checked;
@@ -5197,7 +5179,7 @@ export function CustomizeBarPage() {
 								<div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
 									<EnvelopeSimple size={20} weight="bold" style={{ color: "#2563eb" }} />
 									<h2 className="card-title">Contact Lead Form</h2>
-									{!license.isPro && <ProBadge />}
+									{!canUse("lead_form") && <ProBadge />}
 								</div>
 								<label className="switch-root" aria-label="Toggle Contact Lead Form">
 									<div className={`switch-track ${config.leadFormEnabled ? "on" : ""}`}>
@@ -5208,7 +5190,7 @@ export function CustomizeBarPage() {
 										type="checkbox"
 										checked={config.leadFormEnabled}
 										onChange={(e) => {
-											if (!license.isPro && !config.leadFormEnabled) {
+											if (!canUse("lead_form") && !config.leadFormEnabled) {
 												setUpgradeModalFeature("Contact Lead Forms");
 												return;
 											}
@@ -5414,7 +5396,7 @@ export function CustomizeBarPage() {
 								<div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
 									<Tag size={20} weight="regular" style={{ color: "#64748b" }} />
 									<h2 className="card-title" style={{ fontSize: "16px", fontWeight: 700, margin: 0 }}>Discount</h2>
-									{!license.isPro && <ProBadge />}
+									{!canUse("coupon_discount") && <ProBadge />}
 								</div>
 								<label className="switch-root" aria-label="Toggle Discount">
 									<div className={`switch-track ${config.discountEnabled ? "on" : ""}`}>
@@ -5426,7 +5408,7 @@ export function CustomizeBarPage() {
 										type="checkbox"
 										checked={config.discountEnabled}
 										onChange={(e) => {
-											if (!license.isPro && !config.discountEnabled) {
+											if (!canUse("coupon_discount") && !config.discountEnabled) {
 												setUpgradeModalFeature("Coupon & Discount Codes");
 												return;
 											}
@@ -6717,7 +6699,7 @@ export function CustomizeBarPage() {
 						<div className="editor-card">
 							<div style={{ display: "flex", alignItems: "center" }}>
 								<h2 className="card-title">Custom Css</h2>
-								{!license.isPro && <ProBadge />}
+								{!canUse("custom_css") && <ProBadge />}
 							</div>
 							<p className="card-subtitle">
 								The Custom CSS option allows you to apply your own styles to customize the appearance and behavior of Announcement bar elements as per your needs.
@@ -6733,7 +6715,14 @@ export function CustomizeBarPage() {
 										className="custom-css-textarea"
 										rows={5}
 										value={config.customCss !== undefined ? config.customCss : ".smarter-annoucement-bar-front-container.smarter-annoucement-bar-form-wrapper.smarter-annoucement-bar-modal-content"}
-										onChange={(e) => update("customCss", e.target.value)}
+										onChange={(e) => {
+											const nextVal = e.target.value;
+											if (nextVal.trim().length > 0 && !canUse("custom_css")) {
+												setUpgradeModalFeature("Custom CSS");
+												return;
+											}
+											update("customCss", nextVal);
+										}}
 										placeholder=".smarter-annoucement-bar-front-container.smarter-annoucement-bar-form-wrapper.smarter-annoucement-bar-modal-content"
 										spellCheck={false}
 									/>
@@ -7072,6 +7061,7 @@ export function CustomizeBarPage() {
 										<div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
 											<HelpTooltip content="Specify rules to determine which pages should show or hide this announcement bar." />
 											<span>Page Targeting</span>
+											{!canUse("advanced_targeting") && <ProBadge />}
 										</div>
 										<span style={{ fontSize: "12px", color: "var(--text-main)", fontWeight: 600 }}>Rule {index + 1}</span>
 									</div>
@@ -7081,7 +7071,13 @@ export function CustomizeBarPage() {
 												className="text-field-select"
 												style={{ width: "140px", flexShrink: 0 }}
 												value={rule.mode}
-												onChange={(e) => handleUpdatePageRule(index, "mode", e.target.value as any)}
+												onChange={(e) => {
+													if (!canUse("advanced_targeting")) {
+														setUpgradeModalFeature("Audience & URL Targeting");
+														return;
+													}
+													handleUpdatePageRule(index, "mode", e.target.value as any);
+												}}
 											>
 												<option value="show">Show on</option>
 												<option value="hide">Hide on</option>
@@ -7091,7 +7087,14 @@ export function CustomizeBarPage() {
 												className="text-field-select"
 												style={{ minWidth: "170px", flex: 1 }}
 												value={rule.rule}
-												onChange={(e) => handleUpdatePageRule(index, "rule", e.target.value)}
+												onChange={(e) => {
+													const nextRule = e.target.value;
+													if (nextRule !== "select_rule" && nextRule !== "all" && !canUse("advanced_targeting")) {
+														setUpgradeModalFeature("Audience & URL Targeting");
+														return;
+													}
+													handleUpdatePageRule(index, "rule", nextRule);
+												}}
 											>
 												<option value="select_rule">Select rule</option>
 												<option value="all">Everywhere (All Pages)</option>
@@ -7147,6 +7150,7 @@ export function CustomizeBarPage() {
 								<label className="row-label-col" htmlFor="user-targeting-select">
 									<HelpTooltip content="Choose whether all website visitors see the bar, first-time new visitors only, or returning visitors only." />
 									<span>User Targeting</span>
+									{!canUse("advanced_targeting") && <ProBadge />}
 								</label>
 								<div className="row-control-col">
 									<select
@@ -7154,7 +7158,13 @@ export function CustomizeBarPage() {
 										className="text-field-select"
 										style={{ maxWidth: "600px" }}
 										value={config.userTargeting || "all"}
-										onChange={(e) => update("userTargeting", e.target.value)}
+										onChange={(e) => {
+											if (e.target.value !== "all" && !canUse("advanced_targeting")) {
+												setUpgradeModalFeature("Audience & URL Targeting");
+												return;
+											}
+											update("userTargeting", e.target.value);
+										}}
 									>
 										<option value="all">Show for all users</option>
 										<option value="new">Only new visitors</option>
@@ -7170,6 +7180,7 @@ export function CustomizeBarPage() {
 								<div className="row-label-col">
 									<HelpTooltip content="Filter which desktop operating systems and web browsers are eligible to view the announcement bar." />
 									<span>Desktop OS And Browsers Targeting</span>
+									{!canUse("advanced_targeting") && <ProBadge />}
 								</div>
 								<div className="row-control-col">
 									<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", maxWidth: "600px", width: "100%" }}>
@@ -7180,7 +7191,13 @@ export function CustomizeBarPage() {
 											<select
 												className="text-field-select"
 												value={config.desktopOs || ""}
-												onChange={(e) => update("desktopOs", e.target.value)}
+												onChange={(e) => {
+													if (e.target.value && e.target.value !== "all" && !canUse("advanced_targeting")) {
+														setUpgradeModalFeature("Audience & URL Targeting");
+														return;
+													}
+													update("desktopOs", e.target.value);
+												}}
 											>
 												<option value="">Select Operating System</option>
 												<option value="all">All Operating Systems</option>
@@ -7197,7 +7214,13 @@ export function CustomizeBarPage() {
 											<select
 												className="text-field-select"
 												value={config.desktopBrowser || ""}
-												onChange={(e) => update("desktopBrowser", e.target.value)}
+												onChange={(e) => {
+													if (e.target.value && e.target.value !== "all" && !canUse("advanced_targeting")) {
+														setUpgradeModalFeature("Audience & URL Targeting");
+														return;
+													}
+													update("desktopBrowser", e.target.value);
+												}}
 											>
 												<option value="">Select Browser</option>
 												<option value="all">All Browsers</option>
@@ -7217,6 +7240,7 @@ export function CustomizeBarPage() {
 								<div className="row-label-col">
 									<HelpTooltip content="Filter which mobile operating systems and mobile browsers are eligible to view the announcement bar." />
 									<span>Mobile OS And Browsers Targeting</span>
+									{!canUse("advanced_targeting") && <ProBadge />}
 								</div>
 								<div className="row-control-col">
 									<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", maxWidth: "600px", width: "100%" }}>
@@ -7227,7 +7251,13 @@ export function CustomizeBarPage() {
 											<select
 												className="text-field-select"
 												value={config.mobileOs || ""}
-												onChange={(e) => update("mobileOs", e.target.value)}
+												onChange={(e) => {
+													if (e.target.value && e.target.value !== "all" && !canUse("advanced_targeting")) {
+														setUpgradeModalFeature("Audience & URL Targeting");
+														return;
+													}
+													update("mobileOs", e.target.value);
+												}}
 											>
 												<option value="">Select Operating System</option>
 												<option value="all">All Mobile OS</option>
@@ -7242,7 +7272,13 @@ export function CustomizeBarPage() {
 											<select
 												className="text-field-select"
 												value={config.mobileBrowser || ""}
-												onChange={(e) => update("mobileBrowser", e.target.value)}
+												onChange={(e) => {
+													if (e.target.value && e.target.value !== "all" && !canUse("advanced_targeting")) {
+														setUpgradeModalFeature("Audience & URL Targeting");
+														return;
+													}
+													update("mobileBrowser", e.target.value);
+												}}
 											>
 												<option value="">Select Browser</option>
 												<option value="all">All Browsers</option>
@@ -7261,6 +7297,7 @@ export function CustomizeBarPage() {
 								<label className="row-label-col" htmlFor="country-targeting-select">
 									<HelpTooltip content="Restrict display of your announcement bar to visitors from specific countries." />
 									<span>Country Targeting</span>
+									{!canUse("advanced_targeting") && <ProBadge />}
 								</label>
 								<div className="row-control-col">
 									<select
@@ -7268,7 +7305,13 @@ export function CustomizeBarPage() {
 										className="text-field-select"
 										style={{ maxWidth: "600px" }}
 										value={config.countryTargeting || ""}
-										onChange={(e) => update("countryTargeting", e.target.value)}
+										onChange={(e) => {
+											if (e.target.value && e.target.value !== "all" && !canUse("advanced_targeting")) {
+												setUpgradeModalFeature("Audience & URL Targeting");
+												return;
+											}
+											update("countryTargeting", e.target.value);
+										}}
 									>
 										<option value="">Select a country</option>
 										<option value="all">All Countries</option>
@@ -7305,6 +7348,7 @@ export function CustomizeBarPage() {
 								<div className="row-label-col">
 									<HelpTooltip content="Enable language-based targeting to display the announcement bar according to the visitor's browser language." />
 									<span>Language Targeting</span>
+									{!canUse("advanced_targeting") && <ProBadge />}
 								</div>
 								<div className="row-control-col">
 									<div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -7316,7 +7360,13 @@ export function CustomizeBarPage() {
 											<input
 												type="checkbox"
 												checked={Boolean(config.languageTargetingEnabled)}
-												onChange={(e) => update("languageTargetingEnabled", e.target.checked)}
+												onChange={(e) => {
+													if (e.target.checked && !canUse("advanced_targeting")) {
+														setUpgradeModalFeature("Audience & URL Targeting");
+														return;
+													}
+													update("languageTargetingEnabled", e.target.checked);
+												}}
 												style={{ display: "none" }}
 											/>
 										</label>

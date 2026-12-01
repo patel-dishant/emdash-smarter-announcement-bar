@@ -20,7 +20,6 @@
 	],
 	"allowedHosts": [
 		"api.freemius.com",
-		"fast-api.freemius.com",
 		"checkout.freemius.com"
 	],
 	"storage": {},

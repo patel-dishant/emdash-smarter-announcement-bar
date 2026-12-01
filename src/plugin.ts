@@ -1,9 +1,15 @@
 import type { SandboxedPlugin } from "emdash/plugin";
 import type { Block, BlockResponse } from "@emdash-cms/blocks/server";
 import {
-	type LicenseState,
+	type LicenseRecord,
+	type SafeLicenseStatus,
 	defaultLicenseState,
-	activateFreemiusLicense,
+	activateFreemiusLicenseServer,
+	deactivateFreemiusLicenseServer,
+	generateInstallUid,
+	isValidInstallUid,
+	resolveEntitlement,
+	validateBarForEntitlement,
 } from "./licensing";
 
 // ---------------------------------------------------------------------------
@@ -751,66 +757,73 @@ function comingSoonPage(area: string): Block[] {
 	];
 }
 
-function buildPricingBlocks(license?: LicenseState): Block[] {
+function buildPricingBlocks(license?: SafeLicenseStatus): Block[] {
 	const isPro = Boolean(license?.isPro);
 	return [
-		{ type: "header", text: "Plans & Pricing — Freemius Licensing" },
+		{ type: "header", text: "Plans & Licensing — Freemius" },
 		{
 			type: "section",
 			text: isPro
-				? `👑 Pro Subscription Active (${license?.planTitle || "Pro Plan"})`
-				: "Upgrade to Smarter Announcement Bar Pro to unlock urgency countdown timers, email lead forms, coupon copy badges, and advanced geo-targeting.",
+				? `Pro Subscription Active (${license?.planTitle || "Pro Plan"})`
+				: "Upgrade to Smarter Announcement Bar Pro to unlock multiple active bars, countdown timers, lead capture forms, coupon display, attention animations, targeting, and custom CSS.",
 		},
 		{
 			type: "banner",
 			title: isPro ? "Active Plan: Pro" : "Free Plan Active",
 			description: isPro
-				? `Valid until: ${license?.validUntil || "Active"} | Registered to: ${license?.userEmail || "Licensed User"}`
-				: "You are currently on the Free tier (1 active announcement bar, static text).",
+				? `Valid until: ${license?.isLifetime ? "Lifetime" : (license?.validUntil || "Active")}${license?.maskedLicenseKey ? ` | Key: ${license.maskedLicenseKey}` : ""}`
+				: "You are currently on the Free tier (unlimited drafts, 1 active announcement bar across the site).",
 			variant: isPro ? "alert" : "default",
 		},
 		{ type: "divider" },
-		{
-			type: "fields",
-			fields: [
-				{ label: "Pro Monthly", value: "$9/month — Unlimited bars, timers, lead capture, animations" },
-				{ label: "Pro Annual (Popular)", value: "$69/year — Save 36% + Geo & Device Targeting" },
-				{ label: "Lifetime", value: "$179 one-time — Unlimited sites & updates forever" },
-			],
-		},
-		{ type: "divider" },
-		{
-			type: "actions",
-			elements: isPro
-				? [
-						{
-							type: "button",
-							action_id: "deactivate-license",
-							label: "Deactivate Pro License",
-							style: "secondary",
+		...(isPro
+			? [
+					{
+						type: "actions" as const,
+						elements: [
+							{
+								type: "button" as const,
+								action_id: "deactivate-license",
+								label: "Deactivate Pro License",
+								style: "secondary" as const,
+							},
+							{
+								type: "link" as const,
+								label: "Go to Dashboard",
+								target: { kind: "plugin-page" as const, path: "/dashboard" },
+								appearance: "primary" as const,
+							},
+						],
+					},
+			  ]
+			: [
+					{
+						type: "form" as const,
+						submit: {
+							label: "Activate License",
+							action_id: "activate-license",
 						},
-						{
-							type: "link",
-							label: "Go to Dashboard",
-							target: { kind: "plugin-page" as const, path: "/dashboard" },
-							appearance: "primary",
-						},
-				  ]
-				: [
-						{
-							type: "button",
-							action_id: "activate-test-license",
-							label: "Activate Test Pro License",
-							style: "primary",
-						},
-						{
-							type: "link",
-							label: "Go to Dashboard",
-							target: { kind: "plugin-page" as const, path: "/dashboard" },
-							appearance: "secondary",
-						},
-				  ],
-		},
+						fields: [
+							{
+								type: "text_input" as const,
+								action_id: "license_key",
+								label: "Freemius License Key",
+								placeholder: "Enter your Freemius license key",
+							},
+						],
+					},
+					{
+						type: "actions" as const,
+						elements: [
+							{
+								type: "link" as const,
+								label: "Go to Dashboard",
+								target: { kind: "plugin-page" as const, path: "/dashboard" },
+								appearance: "secondary" as const,
+							},
+						],
+					},
+			  ]),
 	];
 }
 
@@ -859,12 +872,16 @@ const plugin: SandboxedPlugin = {
 				let barState: BarState = { ...inMemoryBarState };
 				let activeTab: 1 | 2 | 3 = inMemoryActiveTab;
 				let previewDevice: "desktop" | "mobile" = inMemoryPreviewDevice;
-				let licenseState: LicenseState = defaultLicenseState;
+				let licenseRecord: LicenseRecord | null = null;
+				let licenseState: SafeLicenseStatus = defaultLicenseState;
 
 				if (ctx?.kv) {
 					try {
-						const storedLicense = await ctx.kv.get<LicenseState>("state:license");
-						if (storedLicense) licenseState = storedLicense;
+						const storedLicense = await ctx.kv.get<LicenseRecord>("state:license");
+						if (storedLicense && typeof storedLicense === "object") {
+							licenseRecord = storedLicense;
+							licenseState = resolveEntitlement(storedLicense);
+						}
 						const storedState = await ctx.kv.get<BarState>("state:bar_config");
 						if (storedState) {
 							barState = { ...defaultBarState, ...storedState };
@@ -940,11 +957,26 @@ const plugin: SandboxedPlugin = {
 
 				if (pagePath === "/customize-bar") {
 					if (actionId === "publish-bar") {
+						const check = validateBarForEntitlement(barState, licenseState);
+						if (!check.allowed) {
+							return {
+								blocks: getBlocksForTab(activeTab, barState, previewDevice),
+								toast: {
+									message: `Pro feature(s) require an active Pro license to publish: ${check.violations.join(", ")}.`,
+									type: "error",
+								},
+							};
+						}
 						if (ctx?.kv) {
 							try {
 								await ctx.kv.set("state:bar_config", barState);
 								await ctx.kv.set("state:published_bar", barState);
-							} catch {}
+							} catch {
+								return {
+									blocks: getBlocksForTab(activeTab, barState, previewDevice),
+									toast: { message: "Failed to persist published bar.", type: "error" },
+								};
+							}
 						}
 						return {
 							blocks: dashboardBlocks,
@@ -1106,10 +1138,25 @@ const plugin: SandboxedPlugin = {
 								},
 								3
 							);
+							const policyCheck = validateBarForEntitlement(barState, licenseState);
+							if (!policyCheck.allowed) {
+								return {
+									blocks: buildDisplayRulesBlocks(barState, previewDevice),
+									toast: {
+										message: `Display Rules saved as draft, but Pro feature(s) cannot be published on Free tier: ${policyCheck.violations.join(", ")}.`,
+										type: "error",
+									},
+								};
+							}
 							if (ctx?.kv) {
 								try {
 									await ctx.kv.set("state:published_bar", barState);
-								} catch {}
+								} catch {
+									return {
+										blocks: buildDisplayRulesBlocks(barState, previewDevice),
+										toast: { message: "Failed to persist published bar.", type: "error" },
+									};
+								}
 							}
 							return {
 								blocks: buildDisplayRulesBlocks(barState, previewDevice),
@@ -1129,35 +1176,100 @@ const plugin: SandboxedPlugin = {
 				}
 
 				if (pagePath === "/pricing") {
-					if (actionId === "activate-test-license") {
-						const testLicense: LicenseState = {
-							isPro: true,
-							licenseKey: "TEST-PRO-DEMO",
-							planTitle: "Pro Annual (Test Mode)",
-							billingCycle: "annual",
-							validUntil: "2027-12-31",
-							userEmail: "admin@example.com",
-							activatedAt: new Date().toISOString(),
-						};
+					const sandboxFetch: typeof fetch | undefined = ctx?.http?.fetch
+						? (input, init) => ctx.http!.fetch(typeof input === "string" ? input : input.toString(), init)
+						: undefined;
+
+					if (inputType === "form_submit" && actionId === "activate-license") {
+						const formValues =
+							isRecord && "values" in input && typeof input.values === "object" && input.values !== null
+								? (input.values as Record<string, unknown>)
+								: {};
+						const licenseKey = typeof formValues.license_key === "string" ? formValues.license_key.trim() : "";
+						if (!licenseKey) {
+							return {
+								blocks: buildPricingBlocks(licenseState),
+								toast: { message: "Please enter a valid Freemius license key.", type: "error" },
+							};
+						}
+						if (!sandboxFetch) {
+							return {
+								blocks: buildPricingBlocks(licenseState),
+								toast: { message: "Network capability is required to verify license.", type: "error" },
+							};
+						}
+
+						const uid = isValidInstallUid(licenseRecord?.uid) ? licenseRecord!.uid : generateInstallUid();
+						const siteUrl = ctx?.site?.url || "https://emdash.local";
+						const res = await activateFreemiusLicenseServer({
+							licenseKey,
+							uid,
+							siteUrl,
+							pluginVersion: ctx?.plugin?.version || "0.1.0",
+							fetchImpl: sandboxFetch,
+						});
+
+						if (!res.success) {
+							return {
+								blocks: buildPricingBlocks(licenseState),
+								toast: { message: res.error, type: "error" },
+							};
+						}
+
 						if (ctx?.kv) {
 							try {
-								await ctx.kv.set("state:license", testLicense);
-							} catch {}
+								await ctx.kv.set("state:license", res.record);
+							} catch {
+								return {
+									blocks: buildPricingBlocks(licenseState),
+									toast: { message: "License verified, but failed to persist activation state.", type: "error" },
+								};
+							}
 						}
+
+						const activeStatus = resolveEntitlement(res.record);
 						return {
-							blocks: buildPricingBlocks(testLicense),
-							toast: { message: "Test Pro license activated successfully!", type: "success" },
+							blocks: buildPricingBlocks(activeStatus),
+							toast: { message: "Pro license activated successfully!", type: "success" },
 						};
 					}
+
 					if (actionId === "deactivate-license") {
-						const resetLicense: LicenseState = { isPro: false };
+						if (!licenseRecord || !licenseRecord.installId || !licenseRecord.licenseKey) {
+							return {
+								blocks: buildPricingBlocks(licenseState),
+								toast: { message: "No active license installation found to deactivate.", type: "error" },
+							};
+						}
+						if (!sandboxFetch) {
+							return {
+								blocks: buildPricingBlocks(licenseState),
+								toast: { message: "Network capability is required to deactivate license.", type: "error" },
+							};
+						}
+						const deactRes = await deactivateFreemiusLicenseServer({
+							record: licenseRecord,
+							fetchImpl: sandboxFetch,
+						});
+						if (!deactRes.success) {
+							return {
+								blocks: buildPricingBlocks(licenseState),
+								toast: { message: deactRes.error, type: "error" },
+							};
+						}
+						const cleared: LicenseRecord = { uid: licenseRecord.uid };
 						if (ctx?.kv) {
 							try {
-								await ctx.kv.set("state:license", resetLicense);
-							} catch {}
+								await ctx.kv.set("state:license", cleared);
+							} catch {
+								return {
+									blocks: buildPricingBlocks(licenseState),
+									toast: { message: "Freemius deactivated, but failed to clear local license state.", type: "error" },
+								};
+							}
 						}
 						return {
-							blocks: buildPricingBlocks(resetLicense),
+							blocks: buildPricingBlocks(defaultLicenseState),
 							toast: { message: "Pro license deactivated.", type: "info" },
 						};
 					}

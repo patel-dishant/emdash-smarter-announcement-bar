@@ -228,24 +228,18 @@ describe("admin pages", () => {
 		});
 	});
 
-	it("renders pricing and plans page with licensing options", async () => {
+	it("renders pricing and plans page with Freemius license activation form", async () => {
 		host = await createPluginTestHost();
 		const result = await host.invokeRoute("admin", { type: "page_load", page: "/pricing" });
 		expect(result).toMatchObject({
 			blocks: expect.arrayContaining([
-				expect.objectContaining({ type: "header", text: "Plans & Pricing — Freemius Licensing" }),
-				expect.objectContaining({ type: "banner" }),
-				expect.objectContaining({ type: "fields" }),
+				expect.objectContaining({ type: "header", text: "Plans & Licensing — Freemius" }),
+				expect.objectContaining({ type: "banner", title: "Free Plan Active" }),
+				expect.objectContaining({
+					type: "form",
+					submit: expect.objectContaining({ action_id: "activate-license" }),
+				}),
 			]),
-		});
-
-		const activateResult = await host.invokeRoute("admin", {
-			type: "block_action",
-			page: "/pricing",
-			action_id: "activate-test-license",
-		});
-		expect(activateResult).toMatchObject({
-			toast: { message: "Test Pro license activated successfully!", type: "success" },
 		});
 	});
 

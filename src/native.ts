@@ -1,72 +1,171 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, accessSync, constants } from "node:fs";
 import { resolve, dirname } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { createHmac } from "node:crypto";
 import {
-	type LicenseState,
+	type LicenseRecord,
+	type PricingCatalog,
+	type SafeLicenseStatus,
+	PRICING_CACHE_TTL_MS,
+	activateFreemiusLicenseServer,
+	deactivateFreemiusLicenseServer,
 	defaultLicenseState,
-	activateFreemiusLicense,
-	FREEMIUS_CONFIG,
+	generateInstallUid,
+	isFeatureAllowed,
+	isValidInstallUid,
+	resolveEntitlement,
+	revalidateFreemiusLicense,
+	selectActiveBarsForEntitlement,
+	validateBarForEntitlement,
+	validatePricingCatalog,
 } from "./licensing";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const configFile = resolve(__dirname, "..", "published-bar.json");
-const barsConfigFile = resolve(__dirname, "..", "published-bars.json");
-const licenseConfigFile = resolve(__dirname, "..", "published-license.json");
 
-function toDateTimeString(date: Date) {
-	const year = date.getUTCFullYear();
-	const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-	const day = String(date.getUTCDate()).padStart(2, "0");
-	const hours = String(date.getUTCHours()).padStart(2, "0");
-	const minutes = String(date.getUTCMinutes()).padStart(2, "0");
-	const seconds = String(date.getUTCSeconds()).padStart(2, "0");
-	return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
-}
-
-function base64UrlEncode(input: string) {
-	return Buffer.from(input, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-export function getSignedFreemiusUrl(path: string): string {
-	const date = toDateTimeString(new Date());
-	const resourcePath = `/v1/products/${FREEMIUS_CONFIG.productId}/${path}`;
-	const stringToSign = ["GET", "", "", date, resourcePath].join("\n");
-	const signature = createHmac("sha256", FREEMIUS_CONFIG.secretKey).update(stringToSign).digest("hex");
-	const auth = `FS ${FREEMIUS_CONFIG.productId}:${FREEMIUS_CONFIG.publicKey}:${base64UrlEncode(signature)}`;
-	return `https://fast-api.freemius.com${resourcePath}?auth_date=${encodeURIComponent(date)}&authorization=${encodeURIComponent(auth)}`;
-}
-
-export async function fetchLiveFreemiusPlans() {
-	try {
-		const url = getSignedFreemiusUrl("pricing.json");
-		const res = await fetch(url);
-		if (res.ok) {
-			const data = await res.json();
-			return { success: true, data };
-		}
-	} catch (e: any) {
-		console.error("Freemius pricing fetch error:", e?.message);
+function resolveWritableDataDir(customDir?: string): string {
+	if (customDir && customDir.trim()) {
+		mkdirSync(customDir, { recursive: true });
+		return customDir;
 	}
-	return { success: false };
+	const envDir = process.env.EMDASH_PLUGIN_DATA_DIR?.trim();
+	if (envDir) {
+		mkdirSync(envDir, { recursive: true });
+		return envDir;
+	}
+	const pkgDir = resolve(__dirname, "..");
+	try {
+		accessSync(pkgDir, constants.W_OK);
+		return pkgDir;
+	} catch {
+		const fallbackDir = resolve(tmpdir(), "emdash-smarter-announcement-bar");
+		mkdirSync(fallbackDir, { recursive: true });
+		return fallbackDir;
+	}
 }
 
-export function getLicenseState(): LicenseState {
+let activeDataDir = resolveWritableDataDir();
+function getDataFile(name: string): string {
+	return resolve(activeDataDir, name);
+}
+
+// Serializes read-modify-write operations to prevent concurrent publish races
+let writeQueue: Promise<unknown> = Promise.resolve();
+function withWriteLock<T>(fn: () => Promise<T> | T): Promise<T> {
+	const next = writeQueue.then(fn, fn);
+	writeQueue = next.catch(() => {});
+	return next;
+}
+
+let memoryPricingCache: { catalog: PricingCatalog; cachedAt: number } | null = null;
+
+export interface FetchPricingOptions {
+	pricingServiceUrl?: string;
+	fetchImpl?: typeof fetch;
+	nowMs?: number;
+}
+
+export async function fetchLiveFreemiusPlans(
+	opts: FetchPricingOptions = {}
+): Promise<{ success: true; catalog: PricingCatalog; cached?: boolean } | { success: false; error: string }> {
+	const nowMs = opts.nowMs ?? Date.now();
+	const fetchFn = opts.fetchImpl ?? fetch;
+
+	if (memoryPricingCache && nowMs - memoryPricingCache.cachedAt < PRICING_CACHE_TTL_MS) {
+		return { success: true, catalog: memoryPricingCache.catalog, cached: true };
+	}
+
+	// Check disk cache before network fetch
+	const cacheFile = getDataFile("pricing-catalog-cache.json");
 	try {
-		if (existsSync(licenseConfigFile)) {
-			return JSON.parse(readFileSync(licenseConfigFile, "utf-8"));
+		if (existsSync(cacheFile)) {
+			const rawCache = JSON.parse(readFileSync(cacheFile, "utf-8"));
+			if (rawCache && typeof rawCache.cachedAt === "number" && nowMs - rawCache.cachedAt < PRICING_CACHE_TTL_MS) {
+				const valid = validatePricingCatalog(rawCache.catalog);
+				if (valid) {
+					memoryPricingCache = { catalog: valid, cachedAt: rawCache.cachedAt };
+					return { success: true, catalog: valid, cached: true };
+				}
+			}
 		}
 	} catch {}
-	return defaultLicenseState;
+
+	const serviceUrl = (opts.pricingServiceUrl ?? process.env.FREEMIUS_PRICING_SERVICE_URL ?? "").trim();
+	if (!serviceUrl) {
+		return { success: false, error: "Pricing temporarily unavailable." };
+	}
+
+	try {
+		const res = await fetchFn(serviceUrl, {
+			method: "GET",
+			headers: { Accept: "application/json" },
+		});
+		if (!res.ok) {
+			return { success: false, error: "Pricing temporarily unavailable." };
+		}
+		const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+		const catalogSource = payload && typeof payload === "object" && "catalog" in payload ? payload.catalog : payload;
+		const catalog = validatePricingCatalog(catalogSource);
+		if (!catalog) {
+			return { success: false, error: "Pricing temporarily unavailable." };
+		}
+
+		memoryPricingCache = { catalog, cachedAt: nowMs };
+		try {
+			writeFileSync(cacheFile, JSON.stringify({ catalog, cachedAt: nowMs }, null, 2), "utf-8");
+		} catch {}
+		return { success: true, catalog };
+	} catch {
+		return { success: false, error: "Pricing temporarily unavailable." };
+	}
 }
 
-export function saveLicenseState(license: LicenseState): void {
+export function getLicenseRecord(): LicenseRecord {
+	const licenseFile = getDataFile("published-license.json");
 	try {
-		writeFileSync(licenseConfigFile, JSON.stringify(license, null, 2), "utf-8");
+		if (existsSync(licenseFile)) {
+			const parsed = JSON.parse(readFileSync(licenseFile, "utf-8"));
+			if (parsed && typeof parsed === "object") {
+				const uid = isValidInstallUid(parsed.uid) ? parsed.uid : generateInstallUid();
+				return { ...parsed, uid };
+			}
+		}
+	} catch {}
+	const fresh: LicenseRecord = { uid: generateInstallUid() };
+	try {
+		writeFileSync(licenseFile, JSON.stringify(fresh, null, 2), "utf-8");
+	} catch {}
+	return fresh;
+}
+
+export function saveLicenseRecord(record: LicenseRecord): boolean {
+	const licenseFile = getDataFile("published-license.json");
+	try {
+		writeFileSync(licenseFile, JSON.stringify(record, null, 2), "utf-8");
+		return true;
 	} catch (e) {
 		console.error("Failed to save license state:", e);
+		return false;
 	}
+}
+
+export function getLicenseState(): SafeLicenseStatus {
+	const record = getLicenseRecord();
+	return resolveEntitlement(record);
+}
+
+export async function getAuthoritativeEntitlement(
+	fetchImpl?: typeof fetch
+): Promise<SafeLicenseStatus> {
+	const record = getLicenseRecord();
+	if (!record.installId || !record.licenseKey) {
+		return resolveEntitlement(record);
+	}
+	const reval = await revalidateFreemiusLicense({ record, fetchImpl });
+	if (reval.updated) {
+		saveLicenseRecord(reval.record);
+	}
+	return resolveEntitlement(reval.record, Date.now(), { inGracePeriod: reval.inGracePeriod });
 }
 
 export interface BarConfig {
@@ -291,9 +390,11 @@ const DEFAULT_CONFIG: BarConfig = {
 };
 
 export function getPublishedBars(): BarConfig[] {
+	const barsFile = getDataFile("published-bars.json");
+	const barFile = getDataFile("published-bar.json");
 	try {
-		if (existsSync(barsConfigFile)) {
-			const data = readFileSync(barsConfigFile, "utf-8");
+		if (existsSync(barsFile)) {
+			const data = readFileSync(barsFile, "utf-8");
 			const parsed = JSON.parse(data);
 			if (Array.isArray(parsed) && parsed.length > 0) {
 				return parsed.map((b) => ({ ...DEFAULT_CONFIG, ...b }));
@@ -303,8 +404,8 @@ export function getPublishedBars(): BarConfig[] {
 		// ignore
 	}
 	try {
-		if (existsSync(configFile)) {
-			const data = readFileSync(configFile, "utf-8");
+		if (existsSync(barFile)) {
+			const data = readFileSync(barFile, "utf-8");
 			const single = { ...DEFAULT_CONFIG, ...JSON.parse(data) };
 			if (!single.id) single.id = "bar_1";
 			if (single.views === undefined) single.views = 0;
@@ -318,17 +419,21 @@ export function getPublishedBars(): BarConfig[] {
 	return [{ ...DEFAULT_CONFIG, id: "bar_1", views: 0, clicks: 0, leads: 0 }];
 }
 
-export function savePublishedBars(bars: BarConfig[]): void {
+export function savePublishedBars(bars: BarConfig[]): boolean {
+	const barsFile = getDataFile("published-bars.json");
+	const barFile = getDataFile("published-bar.json");
 	try {
 		const sanitized = bars.map((b) => ({ ...DEFAULT_CONFIG, ...b }));
-		writeFileSync(barsConfigFile, JSON.stringify(sanitized, null, 2), "utf-8");
+		writeFileSync(barsFile, JSON.stringify(sanitized, null, 2), "utf-8");
 		const anyEnabled = sanitized.find((b) => b && b.enabled);
 		const activeBar = anyEnabled
 			? anyEnabled
 			: { ...(sanitized[0] || DEFAULT_CONFIG), enabled: false };
-		writeFileSync(configFile, JSON.stringify(activeBar, null, 2), "utf-8");
+		writeFileSync(barFile, JSON.stringify(activeBar, null, 2), "utf-8");
+		return true;
 	} catch (err) {
 		console.error("Failed to write published-bars.json:", err);
+		return false;
 	}
 }
 
@@ -342,7 +447,9 @@ export function getPublishedConfig(): BarConfig {
 	return active;
 }
 
-export function savePublishedConfig(config: BarConfig): void {
+export function savePublishedConfig(config: BarConfig, disableSamePosition = false): boolean {
+	const barsFile = getDataFile("published-bars.json");
+	const barFile = getDataFile("published-bar.json");
 	try {
 		const target: BarConfig = (config as any)?.bar && typeof (config as any).bar === "object"
 			? (config as any).bar
@@ -360,22 +467,23 @@ export function savePublishedConfig(config: BarConfig): void {
 				bars.push({ ...DEFAULT_CONFIG, ...target, id: "bar_1" });
 			}
 		}
-		if (target.enabled) {
+		if (disableSamePosition && target.enabled) {
 			bars.forEach((b) => {
 				if (b.id !== target.id && b.position === target.position) {
 					b.enabled = false;
 				}
 			});
 		}
-		writeFileSync(barsConfigFile, JSON.stringify(bars, null, 2), "utf-8");
-		// Keep published-bar.json synced
+		writeFileSync(barsFile, JSON.stringify(bars, null, 2), "utf-8");
 		const anyEnabled = bars.find((b) => b && b.enabled);
 		const activeBar = target.enabled
 			? target
 			: (anyEnabled || (bars[0] ? { ...bars[0], enabled: false } : { ...DEFAULT_CONFIG, enabled: false }));
-		writeFileSync(configFile, JSON.stringify(activeBar, null, 2), "utf-8");
+		writeFileSync(barFile, JSON.stringify(activeBar, null, 2), "utf-8");
+		return true;
 	} catch (err) {
 		console.error("Failed to write published-bar.json:", err);
+		return false;
 	}
 }
 
@@ -1537,12 +1645,65 @@ export function renderPublicBar(config: BarConfig): string {
 	`;
 }
 
-export function createPlugin(options = {}) {
+export interface NativePluginOptions {
+	dataDir?: string;
+	fetchImpl?: typeof fetch;
+	pricingServiceUrl?: string;
+	siteUrl?: string;
+}
+
+function resolveTrustedSiteUrl(routeCtx: any, options: NativePluginOptions): string {
+	const envUrl = process.env.EMDASH_SITE_URL?.trim();
+	if (envUrl) return envUrl;
+	if (options.siteUrl?.trim()) return options.siteUrl.trim();
+	if (routeCtx?.site?.url && typeof routeCtx.site.url === "string") {
+		return routeCtx.site.url;
+	}
+	if (routeCtx?.request?.url) {
+		try {
+			return new URL(routeCtx.request.url).origin;
+		} catch {}
+	}
+	return "https://emdash.local";
+}
+
+function enforceBarsMutationPolicy(
+	bars: BarConfig[],
+	entitlement: SafeLicenseStatus
+): { ok: true } | { ok: false; error: string } {
+	const enabledBars = bars.filter((b) => Boolean(b && b.enabled));
+	if (!isFeatureAllowed("unlimited_bars", entitlement) && enabledBars.length > 1) {
+		return {
+			ok: false,
+			error: "Free tier allows a maximum of 1 active announcement bar across the site. Disable the other active bar or upgrade to Pro.",
+		};
+	}
+
+	for (const bar of enabledBars) {
+		const check = validateBarForEntitlement(bar, entitlement);
+		if (!check.allowed) {
+			return {
+				ok: false,
+				error: `Pro feature(s) require an active Pro license to publish: ${check.violations.join(", ")}.`,
+			};
+		}
+	}
+
+	return { ok: true };
+}
+
+export function createPlugin(options: NativePluginOptions = {}) {
+	if (options.dataDir) {
+		activeDataDir = resolveWritableDataDir(options.dataDir);
+		memoryPricingCache = null;
+	}
+	const fetchImpl = options.fetchImpl ?? fetch;
+
 	return {
 		id: "smarter-announcement-bar",
 		version: "0.1.0",
-		capabilities: ["hooks.page-fragments:register"],
-		allowedHosts: [],
+		capabilities: ["hooks.page-fragments:register", "network:request"],
+		allowedHosts: ["api.freemius.com", "checkout.freemius.com"],
 		storage: {},
 		hooks: {
 			"page:fragments": {
@@ -1553,25 +1714,10 @@ export function createPlugin(options = {}) {
 				errorPolicy: "continue" as const,
 				exclusive: false,
 				handler: async () => {
-					const license = getLicenseState();
-					const isPro = Boolean(license?.isPro);
+					const entitlement = await getAuthoritativeEntitlement(fetchImpl);
 					const bars = getPublishedBars();
-					const activeBars = bars.filter((b) => b && b.enabled);
-					if (activeBars.length === 0) return null;
-
-					// On Free tier, enforce maximum 1 active bar and strip Pro-only features
-					const barsToRender = activeBars.slice(0, isPro ? undefined : 1).map((b) => {
-						if (!isPro) {
-							return {
-								...b,
-								countdownEnabled: false,
-								leadFormEnabled: false,
-								discountEnabled: false,
-								customCss: "",
-							};
-						}
-						return b;
-					});
+					const barsToRender = selectActiveBarsForEntitlement(bars, entitlement);
+					if (barsToRender.length === 0) return null;
 
 					const topBars = barsToRender.filter((b) => b.position !== "bottom");
 					const bottomBars = barsToRender.filter((b) => b.position === "bottom");
@@ -1614,7 +1760,7 @@ export function createPlugin(options = {}) {
 		},
 		routes: {
 			publish: {
-				public: true,
+				public: false,
 				methods: ["POST"],
 				request: { body: "json" },
 				handler: async (routeCtx: any) => {
@@ -1622,61 +1768,47 @@ export function createPlugin(options = {}) {
 					if (!input && routeCtx.request && typeof routeCtx.request.json === "function") {
 						try { input = await routeCtx.request.json(); } catch {}
 					}
-					if (input && typeof input === "object") {
-						if (input.event && input.barId) {
-							const { barId, event, lead } = input;
-							const bars = getPublishedBars();
-							const bar = bars.find(
-								(b) => b.id === barId || b.id === `bar_${barId}` || (b.id && barId && b.id.includes(barId))
-							);
-							if (bar) {
-								if (event === "view") bar.views = (bar.views || 0) + 1;
-								else if (event === "click") bar.clicks = (bar.clicks || 0) + 1;
-								else if (event === "lead") {
-									bar.leads = (bar.leads || 0) + 1;
-									if (lead && lead.email) {
-										try {
-											const subscribersFile = resolve(__dirname, "..", "subscribers.json");
-											let subscribers: any[] = [];
-											if (existsSync(subscribersFile)) {
-												subscribers = JSON.parse(readFileSync(subscribersFile, "utf-8"));
-											}
-											subscribers.push({
-												barId: bar.id,
-												barName: bar.name,
-												name: lead.name || "",
-												email: lead.email,
-												date: new Date().toISOString(),
-											});
-											writeFileSync(subscribersFile, JSON.stringify(subscribers, null, 2), "utf-8");
-										} catch (e) {}
-									}
-								}
-								savePublishedBars(bars);
-								return { success: true, views: bar.views || 0, clicks: bar.clicks || 0, leads: bar.leads || 0 };
-							}
-							return { success: false, error: "Bar not found" };
-						}
-						if (Array.isArray(input.bars)) {
-							savePublishedBars(input.bars);
-							if (input.bar) {
-								savePublishedConfig(input.bar);
-							}
-							return { success: true, message: "Announcement bars published successfully" };
-						}
-						if (Array.isArray(input)) {
-							savePublishedBars(input);
-							return { success: true, message: "Announcement bars published successfully" };
-						}
-						const target = (input.bar && typeof input.bar === "object") ? input.bar : input;
-						savePublishedConfig(target as BarConfig);
-						return { success: true, message: "Announcement bar published successfully" };
+					if (!input || typeof input !== "object") {
+						return { success: false, error: "Invalid configuration" };
 					}
-					return { success: false, error: "Invalid configuration" };
+
+					return withWriteLock(async () => {
+						const entitlement = await getAuthoritativeEntitlement(fetchImpl);
+						const currentBars = getPublishedBars();
+
+						let nextBars: BarConfig[];
+						if (Array.isArray(input.bars)) {
+							nextBars = input.bars.map((b: BarConfig) => ({ ...DEFAULT_CONFIG, ...b }));
+						} else if (Array.isArray(input)) {
+							nextBars = input.map((b: BarConfig) => ({ ...DEFAULT_CONFIG, ...b }));
+						} else {
+							const target = (input.bar && typeof input.bar === "object") ? input.bar : input;
+							const merged = { ...DEFAULT_CONFIG, ...target } as BarConfig;
+							nextBars = [...currentBars];
+							const idx = nextBars.findIndex(
+								(b) => (b.id && merged.id && b.id === merged.id) || b.name === merged.name
+							);
+							if (idx >= 0) {
+								nextBars[idx] = { ...nextBars[idx], ...merged };
+							} else {
+								nextBars.push({ ...merged, id: merged.id || `bar_${Date.now()}` });
+							}
+						}
+
+						const policyCheck = enforceBarsMutationPolicy(nextBars, entitlement);
+						if (!policyCheck.ok) {
+							return { success: false, error: policyCheck.error };
+						}
+
+						if (!savePublishedBars(nextBars)) {
+							return { success: false, error: "Failed to persist announcement bars." };
+						}
+						return { success: true, message: "Announcement bar published successfully", bars: getPublishedBars() };
+					});
 				},
 			},
 			bars: {
-				public: true,
+				public: false,
 				methods: ["GET", "POST"],
 				request: { body: "json" },
 				handler: async (routeCtx: any) => {
@@ -1684,23 +1816,41 @@ export function createPlugin(options = {}) {
 					if (!input && routeCtx.request && typeof routeCtx.request.json === "function") {
 						try { input = await routeCtx.request.json(); } catch {}
 					}
-					if (routeCtx.method === "POST" && input) {
-						if (Array.isArray(input)) {
-							savePublishedBars(input);
-							return { success: true, bars: getPublishedBars() };
-						} else if (Array.isArray(input.bars)) {
-							savePublishedBars(input.bars);
-							if (input.bar) {
-								savePublishedConfig(input.bar);
+					const method = (routeCtx.method || routeCtx.request?.method || "GET").toUpperCase();
+					if (method === "POST" && input && typeof input === "object") {
+						return withWriteLock(async () => {
+							const entitlement = await getAuthoritativeEntitlement(fetchImpl);
+							const currentBars = getPublishedBars();
+
+							let nextBars: BarConfig[];
+							if (Array.isArray(input)) {
+								nextBars = input.map((b: BarConfig) => ({ ...DEFAULT_CONFIG, ...b }));
+							} else if (Array.isArray(input.bars)) {
+								nextBars = input.bars.map((b: BarConfig) => ({ ...DEFAULT_CONFIG, ...b }));
+							} else {
+								const target = (input.bar && typeof input.bar === "object") ? input.bar : input;
+								const merged = { ...DEFAULT_CONFIG, ...target } as BarConfig;
+								nextBars = [...currentBars];
+								const idx = nextBars.findIndex(
+									(b) => (b.id && merged.id && b.id === merged.id) || b.name === merged.name
+								);
+								if (idx >= 0) {
+									nextBars[idx] = { ...nextBars[idx], ...merged };
+								} else {
+									nextBars.push({ ...merged, id: merged.id || `bar_${Date.now()}` });
+								}
+							}
+
+							const policyCheck = enforceBarsMutationPolicy(nextBars, entitlement);
+							if (!policyCheck.ok) {
+								return { success: false, error: policyCheck.error };
+							}
+
+							if (!savePublishedBars(nextBars)) {
+								return { success: false, error: "Failed to persist announcement bars." };
 							}
 							return { success: true, bars: getPublishedBars() };
-						} else if (input.bar && typeof input.bar === "object") {
-							savePublishedConfig(input.bar);
-							return { success: true, bars: getPublishedBars() };
-						} else if (typeof input === "object") {
-							savePublishedConfig(input as BarConfig);
-							return { success: true, bars: getPublishedBars() };
-						}
+						});
 					}
 					return { success: true, bars: getPublishedBars() };
 				},
@@ -1715,37 +1865,55 @@ export function createPlugin(options = {}) {
 						return { success: false, error: "Invalid payload" };
 					}
 					const { barId, event, lead } = input;
-					const bars = getPublishedBars();
-					const bar = bars.find(
-						(b) => b.id === barId || b.id === `bar_${barId}` || (b.id && barId && b.id.includes(barId))
-					);
-					if (bar) {
+					if (typeof barId !== "string" || !barId.trim()) {
+						return { success: false, error: "Invalid barId" };
+					}
+					if (event !== "view" && event !== "click" && event !== "lead") {
+						return { success: false, error: "Unsupported tracking event" };
+					}
+
+					return withWriteLock(async () => {
+						const entitlement = await getAuthoritativeEntitlement(fetchImpl);
+						const bars = getPublishedBars();
+						const bar = bars.find(
+							(b) => b.id === barId || b.id === `bar_${barId}`
+						);
+						if (!bar) {
+							return { success: false, error: "Bar not found" };
+						}
+
 						if (event === "view") {
 							bar.views = (bar.views || 0) + 1;
 						} else if (event === "click") {
 							bar.clicks = (bar.clicks || 0) + 1;
 						} else if (event === "lead") {
+							if (!isFeatureAllowed("lead_form", entitlement) || !bar.leadFormEnabled) {
+								return { success: false, error: "Lead capture requires an active Pro license." };
+							}
+							if (!lead || typeof lead !== "object" || typeof lead.email !== "string" || !lead.email.trim()) {
+								return { success: false, error: "Valid email is required." };
+							}
 							bar.leads = (bar.leads || 0) + 1;
-							if (lead && lead.email) {
-								try {
-									const subscribersFile = resolve(__dirname, "..", "subscribers.json");
-									let subscribers: any[] = [];
-									if (existsSync(subscribersFile)) {
-										subscribers = JSON.parse(readFileSync(subscribersFile, "utf-8"));
-									}
-									subscribers.push({
-										barId: bar.id,
-										barName: bar.name,
-										name: lead.name || "",
-										email: lead.email,
-										date: new Date().toISOString(),
-									});
-									writeFileSync(subscribersFile, JSON.stringify(subscribers, null, 2), "utf-8");
-								} catch (e) {
-									console.error("Failed to save subscriber:", e);
+							try {
+								const subscribersFile = getDataFile("subscribers.json");
+								let subscribers: any[] = [];
+								if (existsSync(subscribersFile)) {
+									subscribers = JSON.parse(readFileSync(subscribersFile, "utf-8"));
 								}
+								subscribers.push({
+									barId: bar.id,
+									barName: bar.name,
+									name: typeof lead.name === "string" ? lead.name.trim() : "",
+									email: lead.email.trim(),
+									date: new Date().toISOString(),
+								});
+								writeFileSync(subscribersFile, JSON.stringify(subscribers, null, 2), "utf-8");
+							} catch (e) {
+								console.error("Failed to save subscriber:", e);
+								return { success: false, error: "Failed to persist subscriber." };
 							}
 						}
+
 						savePublishedBars(bars);
 						return {
 							success: true,
@@ -1753,19 +1921,36 @@ export function createPlugin(options = {}) {
 							clicks: bar.clicks || 0,
 							leads: bar.leads || 0,
 						};
-					}
-					return { success: false, error: "Bar not found" };
+					});
 				},
 			},
 			config: {
-				public: true,
+				public: false,
 				methods: ["GET"],
 				handler: async () => {
 					return { success: true, config: getPublishedConfig(), bars: getPublishedBars() };
 				},
 			},
+			subscribers: {
+				public: false,
+				methods: ["GET"],
+				handler: async () => {
+					const entitlement = await getAuthoritativeEntitlement(fetchImpl);
+					if (!isFeatureAllowed("lead_form", entitlement) && !isFeatureAllowed("analytics_export", entitlement)) {
+						return { success: false, error: "Subscriber management and export require an active Pro license." };
+					}
+					const subscribersFile = getDataFile("subscribers.json");
+					try {
+						if (existsSync(subscribersFile)) {
+							const subscribers = JSON.parse(readFileSync(subscribersFile, "utf-8"));
+							return { success: true, subscribers: Array.isArray(subscribers) ? subscribers : [] };
+						}
+					} catch {}
+					return { success: true, subscribers: [] };
+				},
+			},
 			license: {
-				public: true,
+				public: false,
 				methods: ["GET", "POST"],
 				request: { body: "json" },
 				handler: async (routeCtx: any) => {
@@ -1773,28 +1958,96 @@ export function createPlugin(options = {}) {
 					if (!input && routeCtx.request && typeof routeCtx.request.json === "function") {
 						try { input = await routeCtx.request.json(); } catch {}
 					}
-					if (routeCtx.method === "POST" && input) {
-						if (input.licenseKey && typeof input.licenseKey === "string") {
-							const result = await activateFreemiusLicense(input.licenseKey);
-							if (result.success && result.license) {
-								saveLicenseState(result.license);
-								return { success: true, license: result.license };
+					const method = (routeCtx.method || routeCtx.request?.method || "GET").toUpperCase();
+
+					if (method === "POST") {
+						if (!input || typeof input !== "object") {
+							return { success: false, error: "Invalid license request payload." };
+						}
+
+						// Reject any client-supplied license/entitlement object
+						if ("license" in input || "isPro" in input || "features" in input || "planId" in input) {
+							return {
+								success: false,
+								error: "Client-supplied license state is not accepted. Provide a licenseKey for server verification.",
+							};
+						}
+
+						if (input.action === "deactivate") {
+							return withWriteLock(async () => {
+								const record = getLicenseRecord();
+								const deactRes = await deactivateFreemiusLicenseServer({ record, fetchImpl });
+								if (!deactRes.success) {
+									return { success: false, error: deactRes.error };
+								}
+								const cleared: LicenseRecord = { uid: record.uid };
+								if (!saveLicenseRecord(cleared)) {
+									return { success: false, error: "Freemius deactivated, but failed to persist cleared license state." };
+								}
+								return { success: true, license: defaultLicenseState };
+							});
+						}
+
+						if (input.action === "revalidate") {
+							return withWriteLock(async () => {
+								const record = getLicenseRecord();
+								const reval = await revalidateFreemiusLicense({ record, force: true, fetchImpl });
+								if (reval.updated) {
+									saveLicenseRecord(reval.record);
+								}
+								return {
+									success: true,
+									license: resolveEntitlement(reval.record, Date.now(), { inGracePeriod: reval.inGracePeriod }),
+								};
+							});
+						}
+
+						const licenseKey = typeof input.licenseKey === "string" ? input.licenseKey : "";
+						if (!licenseKey.trim()) {
+							return { success: false, error: "Please enter a valid license key." };
+						}
+
+						return withWriteLock(async () => {
+							const existing = getLicenseRecord();
+							const uid = isValidInstallUid(existing.uid) ? existing.uid : generateInstallUid();
+							const siteUrl = resolveTrustedSiteUrl(routeCtx, options);
+
+							const result = await activateFreemiusLicenseServer({
+								licenseKey,
+								uid,
+								siteUrl,
+								siteTitle: routeCtx?.site?.title,
+								pluginVersion: "0.1.0",
+								fetchImpl,
+							});
+
+							if (!result.success) {
+								return { success: false, error: result.error };
 							}
-							return { success: false, error: result.error || "Activation failed" };
-						}
-						if (input.license && typeof input.license === "object") {
-							saveLicenseState(input.license);
-							return { success: true, license: input.license };
-						}
+
+							if (!saveLicenseRecord(result.record)) {
+								return { success: false, error: "License verified, but failed to persist activation state." };
+							}
+
+							return {
+								success: true,
+								license: resolveEntitlement(result.record),
+							};
+						});
 					}
-					return { success: true, license: getLicenseState() };
+
+					const license = await getAuthoritativeEntitlement(fetchImpl);
+					return { success: true, license };
 				},
 			},
 			pricing: {
-				public: true,
+				public: false,
 				methods: ["GET"],
 				handler: async () => {
-					return await fetchLiveFreemiusPlans();
+					return await fetchLiveFreemiusPlans({
+						pricingServiceUrl: options.pricingServiceUrl,
+						fetchImpl,
+					});
 				},
 			},
 		},
@@ -1817,8 +2070,8 @@ const descriptor = Object.freeze({
 	format: "native",
 	entrypoint: "smarter-announcement-bar",
 	adminEntry: "smarter-announcement-bar/admin",
-	capabilities: ["hooks.page-fragments:register"],
-	allowedHosts: [],
+	capabilities: ["hooks.page-fragments:register", "network:request"],
+	allowedHosts: ["api.freemius.com", "checkout.freemius.com"],
 	storage: {},
 	hooks: [],
 	routes: [],

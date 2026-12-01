@@ -1,10 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
 	Check,
 	Crown,
 	Sparkle,
-	Lightning,
-	Lock,
 	Key,
 	CreditCard,
 	ArrowsClockwise,
@@ -12,25 +10,60 @@ import {
 	ArrowRight,
 	X,
 	CheckCircle,
-	ArrowSquareOut,
+	WarningCircle,
 } from "@phosphor-icons/react";
 import {
-	FREEMIUS_CONFIG,
-	PRICING_PLANS,
 	PRO_FEATURES_LIST,
-	activateFreemiusLicense,
-	type LicenseState,
-	defaultLicenseState,
+	buildFreemiusCheckoutUrl,
+	validatePricingCatalog,
+	type CatalogPlan,
+	type CatalogPricingTier,
+	type PricingCatalog,
 } from "../licensing";
+import { emdashApiFetch, useLicense } from "./useLicense";
 
-const STORAGE_KEY_LICENSE = "emdash_smarter_bar_license";
+type BillingCycle = "monthly" | "annual" | "lifetime";
+
+function formatCurrencyAmount(amount: number, currency: string): string {
+	if (amount === 0) {
+		try {
+			return new Intl.NumberFormat(undefined, {
+				style: "currency",
+				currency: currency.toUpperCase(),
+				maximumFractionDigits: 0,
+			}).format(0);
+		} catch {
+			return `${currency.toUpperCase()} 0`;
+		}
+	}
+	try {
+		return new Intl.NumberFormat(undefined, {
+			style: "currency",
+			currency: currency.toUpperCase(),
+			minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+			maximumFractionDigits: 2,
+		}).format(amount);
+	} catch {
+		return `${currency.toUpperCase()} ${amount}`;
+	}
+}
+
+function formatLicensesLabel(licenses: number | null): string {
+	if (licenses === null) return "Unlimited sites";
+	return licenses === 1 ? "1 site" : `${licenses} sites`;
+}
 
 export function PricingPage() {
-	const [license, setLicense] = useState<LicenseState>(defaultLicenseState);
-	const [plans, setPlans] = useState(PRICING_PLANS);
-	const [loading, setLoading] = useState(true);
+	const { license, loading: licenseLoading, isPro, activate, deactivate } = useLicense();
+	const [catalog, setCatalog] = useState<PricingCatalog | null>(null);
+	const [pricingLoading, setPricingLoading] = useState(true);
+	const [pricingError, setPricingError] = useState<string | null>(null);
+	const [selectedCurrency, setSelectedCurrency] = useState<string>("usd");
+	const [selectedTierByPlan, setSelectedTierByPlan] = useState<Record<number, number>>({});
+
 	const [licenseKeyInput, setLicenseKeyInput] = useState("");
 	const [activating, setActivating] = useState(false);
+	const [deactivating, setDeactivating] = useState(false);
 	const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
 	// Remove default padding from EmDash admin <main> container
@@ -52,131 +85,51 @@ export function PricingPage() {
 		return () => clearTimeout(timer);
 	}, [feedback]);
 
-	// Fetch current license status and live Freemius plans on mount
-	useEffect(() => {
-		const loadData = async () => {
-			let currentLicense: LicenseState = defaultLicenseState;
+	const loadPricingCatalog = useCallback(async () => {
+		setPricingLoading(true);
+		setPricingError(null);
+		try {
+			const res = await emdashApiFetch("/pricing", { method: "GET" });
+			const json = await res.json().catch(() => null);
+			const payload = json?.data ?? json;
+			if (!res.ok || !payload?.success) {
+				setCatalog(null);
+				setPricingError(payload?.error || "Pricing temporarily unavailable.");
+				return;
+			}
+			const validated = validatePricingCatalog(payload.catalog ?? payload.data);
+			if (!validated) {
+				setCatalog(null);
+				setPricingError("Pricing temporarily unavailable.");
+				return;
+			}
+			setCatalog(validated);
 
-			// 1. Check local storage
-			try {
-				const saved = localStorage.getItem(STORAGE_KEY_LICENSE);
-				if (saved) {
-					currentLicense = JSON.parse(saved);
-				}
-			} catch {}
+			// Initialize currency and default pricing tier selection per plan
+			const allCurrencies = Array.from(
+				new Set(validated.plans.flatMap((p) => p.pricing.map((t) => t.currency)))
+			);
+			const initialCurrency = allCurrencies.includes("usd") ? "usd" : allCurrencies[0] || "usd";
+			setSelectedCurrency(initialCurrency);
 
-			// 2. Check server API for license state
-			try {
-				const res = await fetch("/_emdash/api/plugins/smarter-announcement-bar/license");
-				if (res.ok) {
-					const json = await res.json();
-					if (json && json.license) {
-						currentLicense = json.license;
-						localStorage.setItem(STORAGE_KEY_LICENSE, JSON.stringify(currentLicense));
-					}
-				}
-			} catch {}
-
-			setLicense(currentLicense);
-
-			// 3. Check server API for live plans configured in Freemius
-			try {
-				const pricingRes = await fetch("/_emdash/api/plugins/smarter-announcement-bar/pricing");
-				if (pricingRes.ok) {
-					const pricingJson = await pricingRes.json();
-					if (pricingJson?.success && Array.isArray(pricingJson?.data?.plans)) {
-						const freemiusPlans = pricingJson.data.plans;
-						const proPlan = freemiusPlans.find((p: any) => p.name === "pro" || p.pricing?.length > 0) || freemiusPlans[0];
-						if (proPlan && Array.isArray(proPlan.pricing) && proPlan.pricing.length > 0) {
-							const pricingObj = proPlan.pricing[0];
-							const planId = Number(proPlan.id) || 82832;
-							const monthlyPrice = pricingObj.monthly_price !== null && pricingObj.monthly_price !== undefined ? `$${pricingObj.monthly_price}` : "$10";
-							const annualPrice = pricingObj.annual_price !== null && pricingObj.annual_price !== undefined ? `$${pricingObj.annual_price}` : "$56";
-							const lifetimePrice = pricingObj.lifetime_price !== null && pricingObj.lifetime_price !== undefined ? `$${pricingObj.lifetime_price}` : "$200";
-
-							const customFeatures = Array.isArray(proPlan.features) && proPlan.features.length > 0
-								? proPlan.features.map((f: any) => f.title).filter(Boolean)
-								: [];
-
-							setPlans([
-								{
-									id: "pro_monthly",
-									name: `${proPlan.title || "Pro"} Monthly`,
-									price: monthlyPrice,
-									period: "/month",
-									planId,
-									billingCycle: "monthly",
-									features: [
-										...customFeatures,
-										"Unlimited Announcement Bars",
-										"Flash Sale Countdown Timers",
-										"Email Lead Capture Forms",
-										"Coupon Code One-Click Badges",
-										"All 8 Attention Animations",
-										"Standard Support",
-									],
-								},
-								{
-									id: "pro_annual",
-									name: `${proPlan.title || "Pro"} Annual`,
-									price: annualPrice,
-									period: "/year",
-									planId,
-									billingCycle: "annual",
-									popular: true,
-									features: [
-										...customFeatures,
-										"Everything in Pro Monthly",
-										"Save over 50% vs. Monthly",
-										"Advanced Geo & Device Targeting",
-										"Custom CSS Stylesheets",
-										"Detailed Analytics & Export",
-										"Priority Support",
-									],
-								},
-								{
-									id: "pro_lifetime",
-									name: `${proPlan.title || "Pro"} Lifetime`,
-									price: lifetimePrice,
-									period: "one-time",
-									planId,
-									billingCycle: "lifetime",
-									features: [
-										...customFeatures,
-										"Everything in Pro Annual",
-										"Lifetime Updates & Access",
-										"Unlimited Sites / Bars",
-										"No Recurring Charges",
-										"VIP 1-on-1 Support",
-									],
-								},
-							]);
-						}
-					}
-				}
-			} catch {}
-
-			setLoading(false);
-		};
-
-		loadData();
+			const initialTiers: Record<number, number> = {};
+			for (const plan of validated.plans) {
+				const matching = plan.pricing.filter((t) => t.currency === initialCurrency);
+				const firstTier = matching[0] ?? plan.pricing[0];
+				if (firstTier) initialTiers[plan.id] = firstTier.pricingId;
+			}
+			setSelectedTierByPlan(initialTiers);
+		} catch {
+			setCatalog(null);
+			setPricingError("Pricing temporarily unavailable.");
+		} finally {
+			setPricingLoading(false);
+		}
 	}, []);
 
-	const saveLicenseState = async (newLicense: LicenseState) => {
-		setLicense(newLicense);
-		try {
-			localStorage.setItem(STORAGE_KEY_LICENSE, JSON.stringify(newLicense));
-		} catch {}
-
-		// Sync with server API
-		try {
-			await fetch("/_emdash/api/plugins/smarter-announcement-bar/license", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ license: newLicense }),
-			});
-		} catch {}
-	};
+	useEffect(() => {
+		loadPricingCatalog();
+	}, [loadPricingCatalog]);
 
 	const handleActivate = async (e: React.FormEvent) => {
 		e.preventDefault();
@@ -189,15 +142,13 @@ export function PricingPage() {
 		setActivating(true);
 		setFeedback(null);
 
-		const result = await activateFreemiusLicense(key, window.location.origin);
-
+		const result = await activate(key);
 		setActivating(false);
 
 		if (result.success && result.license) {
-			await saveLicenseState(result.license);
 			setFeedback({
 				type: "success",
-				message: `License activated successfully! Enjoy ${result.license.planTitle || "Pro"} features.`,
+				message: `License activated successfully! ${result.license.planTitle ? `(${result.license.planTitle})` : ""}`,
 			});
 			setLicenseKeyInput("");
 		} else {
@@ -212,31 +163,38 @@ export function PricingPage() {
 		if (!confirm("Are you sure you want to deactivate your Pro license on this site?")) {
 			return;
 		}
+		setDeactivating(true);
+		setFeedback(null);
+		const res = await deactivate();
+		setDeactivating(false);
 
-		const resetState: LicenseState = { isPro: false };
-		await saveLicenseState(resetState);
-		setFeedback({
-			type: "success",
-			message: "License deactivated. The plugin is now in Free mode.",
-		});
+		if (res.success) {
+			setFeedback({
+				type: "success",
+				message: "License deactivated. The plugin is now in Free mode.",
+			});
+		} else {
+			setFeedback({
+				type: "error",
+				message: res.error || "Failed to deactivate license.",
+			});
+		}
 	};
 
-	const handleCheckout = (planId: number, cycle: string) => {
-		const checkoutUrl = `${FREEMIUS_CONFIG.checkoutUrl}/?product_id=${FREEMIUS_CONFIG.productId}&plan_id=${planId}&billing_cycle=${cycle}`;
+	const handleCheckout = (plan: CatalogPlan, tier: CatalogPricingTier, cycle: BillingCycle) => {
+		const checkoutUrl = buildFreemiusCheckoutUrl({
+			productId: catalog?.productId,
+			planId: plan.id,
+			pricingId: tier.pricingId,
+			billingCycle: cycle,
+			currency: tier.currency,
+		});
 		window.open(checkoutUrl, "_blank", "noopener,noreferrer,width=650,height=800");
 	};
 
-	if (loading) {
-		return (
-			<div style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "450px", fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif" }}>
-				<div style={{ display: "flex", alignItems: "center", gap: "10px", color: "#64748b", fontSize: "15px" }}>
-					<ArrowsClockwise size={22} weight="bold" style={{ animation: "spin 1s linear infinite", color: "#2563eb" }} />
-					<span>Loading subscription details...</span>
-				</div>
-				<style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
-			</div>
-		);
-	}
+	const availableCurrencies = catalog
+		? Array.from(new Set(catalog.plans.flatMap((p) => p.pricing.map((t) => t.currency))))
+		: [];
 
 	return (
 		<div style={{
@@ -359,7 +317,7 @@ export function PricingPage() {
 						color: "#475569",
 						margin: "0",
 					}}>
-						Unlock high-converting urgency timers, email lead capture bars, advanced geo-targeting, and unlimited notification bars.
+						Unlock multiple active bars, countdown timers, email lead capture, coupon display, attention animations, targeting, and custom CSS.
 					</p>
 				</div>
 			</div>
@@ -402,8 +360,8 @@ export function PricingPage() {
 					</div>
 				)}
 
-				{/* Active Pro Subscription Banner (High Contrast Dark Slate) */}
-				{license.isPro ? (
+				{/* Active Pro Subscription Banner */}
+				{!licenseLoading && isPro ? (
 					<div style={{
 						background: "linear-gradient(135deg, #0f172a 0%, #1e293b 100%)",
 						borderRadius: "16px",
@@ -452,13 +410,15 @@ export function PricingPage() {
 									fontSize: "12px",
 									border: "1px solid #334155",
 								}}>
-									{license.licenseKey ? `${license.licenseKey.slice(0, 10)}...${license.licenseKey.slice(-4)}` : "Active"}
+									{license.maskedLicenseKey || "Active"}
 								</code>
-								{license.validUntil && (
+								{license.isLifetime ? (
+									<span style={{ color: "#94a3b8" }}>• Lifetime license</span>
+								) : license.validUntil ? (
 									<span style={{ color: "#94a3b8" }}>• Valid until {license.validUntil}</span>
-								)}
-								{license.userEmail && (
-									<span style={{ color: "#94a3b8" }}>• {license.userEmail}</span>
+								) : null}
+								{license.quota !== undefined && (
+									<span style={{ color: "#94a3b8" }}>• {formatLicensesLabel(license.quota)}</span>
 								)}
 							</div>
 						</div>
@@ -467,6 +427,7 @@ export function PricingPage() {
 							<button
 								type="button"
 								onClick={handleDeactivate}
+								disabled={deactivating}
 								style={{
 									backgroundColor: "transparent",
 									color: "#f87171",
@@ -475,19 +436,11 @@ export function PricingPage() {
 									borderRadius: "8px",
 									fontSize: "13px",
 									fontWeight: "600",
-									cursor: "pointer",
+									cursor: deactivating ? "not-allowed" : "pointer",
 									transition: "all 0.15s ease",
 								}}
-								onMouseEnter={(e) => {
-									e.currentTarget.style.backgroundColor = "rgba(248, 113, 113, 0.1)";
-									e.currentTarget.style.borderColor = "#f87171";
-								}}
-								onMouseLeave={(e) => {
-									e.currentTarget.style.backgroundColor = "transparent";
-									e.currentTarget.style.borderColor = "rgba(248, 113, 113, 0.4)";
-								}}
 							>
-								Deactivate License
+								{deactivating ? "Deactivating..." : "Deactivate License"}
 							</button>
 
 							<a
@@ -506,8 +459,6 @@ export function PricingPage() {
 									boxShadow: "0 2px 6px rgba(34, 197, 94, 0.3)",
 									transition: "background-color 0.15s ease",
 								}}
-								onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#16a34a")}
-								onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#22c55e")}
 							>
 								<span>Open Bar Builder</span>
 								<ArrowRight size={15} weight="bold" />
@@ -516,96 +467,327 @@ export function PricingPage() {
 					</div>
 				) : null}
 
-				{/* 3-Column Pricing Cards */}
-				<div style={{
-					display: "grid",
-					gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
-					gap: "24px",
-					marginBottom: "40px",
-					alignItems: "stretch",
-				}}>
-					{plans.map((plan) => (
-						<div
-							key={plan.id}
-							className={`pricing-card ${plan.popular ? "pricing-card-popular" : ""}`}
-						>
-							{plan.popular && (
-								<div style={{
-									position: "absolute",
-									top: "-13px",
-									left: "50%",
-									transform: "translateX(-50%)",
-									backgroundColor: "#2563eb",
-									color: "#ffffff",
-									fontSize: "11px",
-									fontWeight: "800",
-									padding: "4px 14px",
-									borderRadius: "9999px",
-									textTransform: "uppercase",
-									letterSpacing: "0.06em",
-									boxShadow: "0 2px 6px rgba(37,99,235,0.3)",
-								}}>
-									Most Popular • Save 36%
-								</div>
-							)}
-
-							<div>
-								{/* Title & Price */}
-								<div style={{ marginBottom: "20px" }}>
-									<h3 style={{ fontSize: "18px", fontWeight: "700", color: "#0f172a", margin: "0 0 8px 0" }}>
-										{plan.name}
-									</h3>
-									<div style={{ display: "flex", alignItems: "baseline", gap: "4px" }}>
-										<span style={{ fontSize: "38px", fontWeight: "800", color: "#0f172a", letterSpacing: "-0.03em" }}>
-											{plan.price}
-										</span>
-										<span style={{ fontSize: "14px", fontWeight: "500", color: "#64748b" }}>
-											{plan.period}
-										</span>
-									</div>
-								</div>
-
-								{/* Divider */}
-								<div style={{ height: "1px", backgroundColor: "#f1f5f9", margin: "16px 0 20px 0" }} />
-
-								{/* Feature list */}
-								<div style={{ marginBottom: "26px" }}>
-									<div style={{
-										fontSize: "11px",
-										fontWeight: "700",
-										color: "#64748b",
-										textTransform: "uppercase",
-										letterSpacing: "0.05em",
-										marginBottom: "12px",
-									}}>
-										Included Features
-									</div>
-
-									<ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "10px" }}>
-										{plan.features.map((feat, idx) => (
-											<li key={idx} style={{ display: "flex", alignItems: "flex-start", gap: "10px", fontSize: "13px", color: "#334155", lineHeight: "1.4" }}>
-												<Check size={16} weight="bold" style={{ color: "#16a34a", flexShrink: 0, marginTop: "2px" }} />
-												<span>{feat}</span>
-											</li>
-										))}
-									</ul>
-								</div>
-							</div>
-
-							{/* Upgrade Action Button */}
-							<div style={{ paddingTop: "14px", borderTop: "1px solid #f1f5f9" }}>
-								<button
-									type="button"
-									onClick={() => handleCheckout(plan.planId, plan.billingCycle)}
-									className={`btn-checkout ${plan.popular ? "btn-checkout-primary" : "btn-checkout-secondary"}`}
-								>
-									<CreditCard size={18} weight="bold" />
-									<span>Upgrade to {plan.name}</span>
-								</button>
-							</div>
+				{/* Dynamic Plans & Pricing Section */}
+				{pricingLoading ? (
+					<div style={{
+						backgroundColor: "#ffffff",
+						border: "1px solid #e2e8f0",
+						borderRadius: "14px",
+						padding: "48px 24px",
+						marginBottom: "40px",
+						display: "flex",
+						alignItems: "center",
+						justifyContent: "center",
+						gap: "10px",
+						color: "#64748b",
+						fontSize: "15px",
+					}}>
+						<ArrowsClockwise size={22} weight="bold" style={{ animation: "spin 1s linear infinite", color: "#2563eb" }} />
+						<span>Loading live plans from Freemius...</span>
+					</div>
+				) : pricingError || !catalog || catalog.plans.length === 0 ? (
+					<div style={{
+						backgroundColor: "#ffffff",
+						border: "1px solid #e2e8f0",
+						borderRadius: "14px",
+						padding: "36px 24px",
+						marginBottom: "40px",
+						textAlign: "center",
+					}}>
+						<div style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: "#b45309", fontWeight: "700", fontSize: "16px", marginBottom: "8px" }}>
+							<WarningCircle size={22} weight="fill" />
+							<span>{pricingError || "Pricing temporarily unavailable."}</span>
 						</div>
-					))}
-				</div>
+						<p style={{ fontSize: "13px", color: "#64748b", margin: "0 0 18px 0" }}>
+							You can still manage or activate an existing license key below.
+						</p>
+						<button
+							type="button"
+							onClick={loadPricingCatalog}
+							style={{
+								backgroundColor: "#0f172a",
+								color: "#ffffff",
+								padding: "9px 18px",
+								borderRadius: "8px",
+								fontSize: "13px",
+								fontWeight: "600",
+								border: "none",
+								cursor: "pointer",
+								display: "inline-flex",
+								alignItems: "center",
+								gap: "6px",
+							}}
+						>
+							<ArrowsClockwise size={15} weight="bold" />
+							<span>Retry</span>
+						</button>
+					</div>
+				) : (
+					<div style={{ marginBottom: "40px" }}>
+						{/* Currency Selector if multiple currencies exist */}
+						{availableCurrencies.length > 1 && (
+							<div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "8px", marginBottom: "18px" }}>
+								<span style={{ fontSize: "12px", fontWeight: "600", color: "#64748b" }}>Currency:</span>
+								{availableCurrencies.map((cur) => (
+									<button
+										key={cur}
+										type="button"
+										onClick={() => {
+											setSelectedCurrency(cur);
+											const nextTiers: Record<number, number> = {};
+											for (const plan of catalog.plans) {
+												const match = plan.pricing.find((t) => t.currency === cur) ?? plan.pricing[0];
+												if (match) nextTiers[plan.id] = match.pricingId;
+											}
+											setSelectedTierByPlan(nextTiers);
+										}}
+										style={{
+											padding: "5px 12px",
+											borderRadius: "6px",
+											fontSize: "12px",
+											fontWeight: "700",
+											border: selectedCurrency === cur ? "1px solid #2563eb" : "1px solid #cbd5e1",
+											backgroundColor: selectedCurrency === cur ? "#eff6ff" : "#ffffff",
+											color: selectedCurrency === cur ? "#1d4ed8" : "#475569",
+											cursor: "pointer",
+											textTransform: "uppercase",
+										}}
+									>
+										{cur}
+									</button>
+								))}
+							</div>
+						)}
+
+						{catalog.plans.map((plan) => {
+							const currencyTiers = plan.pricing.filter((t) => t.currency === selectedCurrency);
+							const tiersForPlan = currencyTiers.length > 0 ? currencyTiers : plan.pricing;
+							const activeTier =
+								tiersForPlan.find((t) => t.pricingId === selectedTierByPlan[plan.id]) ?? tiersForPlan[0];
+
+							if (!activeTier) return null;
+
+							const billingCards: Array<{
+								cycle: BillingCycle;
+								label: string;
+								price: number;
+								period: string;
+								savingsPct: number | null;
+								popular: boolean;
+							}> = [];
+
+							if (activeTier.monthlyPrice !== null) {
+								billingCards.push({
+									cycle: "monthly",
+									label: `${plan.title} Monthly`,
+									price: activeTier.monthlyPrice,
+									period: "/month",
+									savingsPct: null,
+									popular: false,
+								});
+							}
+
+							if (activeTier.annualPrice !== null) {
+								let savingsPct: number | null = null;
+								if (
+									activeTier.monthlyPrice !== null &&
+									activeTier.monthlyPrice > 0 &&
+									activeTier.annualPrice < activeTier.monthlyPrice * 12
+								) {
+									const pct = Math.round(
+										(1 - activeTier.annualPrice / (activeTier.monthlyPrice * 12)) * 100
+									);
+									if (pct > 0) savingsPct = pct;
+								}
+								billingCards.push({
+									cycle: "annual",
+									label: `${plan.title} Annual`,
+									price: activeTier.annualPrice,
+									period: "/year",
+									savingsPct,
+									popular: true,
+								});
+							}
+
+							if (activeTier.lifetimePrice !== null) {
+								billingCards.push({
+									cycle: "lifetime",
+									label: `${plan.title} Lifetime`,
+									price: activeTier.lifetimePrice,
+									period: "one-time",
+									savingsPct: null,
+									popular: false,
+								});
+							}
+
+							if (billingCards.length === 0) return null;
+
+							return (
+								<div key={plan.id} style={{ marginBottom: "36px" }}>
+									{/* Plan Header & Activation Quantity Selector */}
+									<div style={{
+										display: "flex",
+										flexWrap: "wrap",
+										alignItems: "center",
+										justifyContent: "space-between",
+										gap: "12px",
+										marginBottom: "18px",
+									}}>
+										<div>
+											<h2 style={{ fontSize: "20px", fontWeight: "800", color: "#0f172a", margin: "0 0 4px 0" }}>
+												{plan.title}
+											</h2>
+											{plan.description && (
+												<p style={{ fontSize: "13px", color: "#64748b", margin: 0 }}>{plan.description}</p>
+											)}
+										</div>
+
+										{tiersForPlan.length > 1 && (
+											<div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+												<span style={{ fontSize: "12px", fontWeight: "600", color: "#64748b" }}>Site Quota:</span>
+												{tiersForPlan.map((tier) => {
+													const isSelected = tier.pricingId === activeTier.pricingId;
+													return (
+														<button
+															key={tier.pricingId}
+															type="button"
+															onClick={() =>
+																setSelectedTierByPlan((prev) => ({
+																	...prev,
+																	[plan.id]: tier.pricingId,
+																}))
+															}
+															style={{
+																padding: "6px 12px",
+																borderRadius: "8px",
+																fontSize: "12px",
+																fontWeight: "700",
+																border: isSelected ? "1px solid #2563eb" : "1px solid #cbd5e1",
+																backgroundColor: isSelected ? "#eff6ff" : "#ffffff",
+																color: isSelected ? "#1d4ed8" : "#334155",
+																cursor: "pointer",
+															}}
+														>
+															{formatLicensesLabel(tier.licenses)}
+														</button>
+													);
+												})}
+											</div>
+										)}
+									</div>
+
+									{/* Billing Options Grid */}
+									<div style={{
+										display: "grid",
+										gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
+										gap: "24px",
+										alignItems: "stretch",
+									}}>
+										{billingCards.map((card) => (
+											<div
+												key={`${plan.id}-${activeTier.pricingId}-${card.cycle}`}
+												className={`pricing-card ${card.popular ? "pricing-card-popular" : ""}`}
+											>
+												{card.savingsPct !== null && (
+													<div style={{
+														position: "absolute",
+														top: "-13px",
+														left: "50%",
+														transform: "translateX(-50%)",
+														backgroundColor: "#2563eb",
+														color: "#ffffff",
+														fontSize: "11px",
+														fontWeight: "800",
+														padding: "4px 14px",
+														borderRadius: "9999px",
+														textTransform: "uppercase",
+														letterSpacing: "0.06em",
+														boxShadow: "0 2px 6px rgba(37,99,235,0.3)",
+													}}>
+														Save {card.savingsPct}%
+													</div>
+												)}
+
+												<div>
+													<div style={{ marginBottom: "20px" }}>
+														<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "8px" }}>
+															<h3 style={{ fontSize: "18px", fontWeight: "700", color: "#0f172a", margin: 0 }}>
+																{card.label}
+															</h3>
+															<span style={{
+																fontSize: "11px",
+																fontWeight: "700",
+																color: "#475569",
+																backgroundColor: "#f1f5f9",
+																padding: "3px 8px",
+																borderRadius: "9999px",
+															}}>
+																{formatLicensesLabel(activeTier.licenses)}
+															</span>
+														</div>
+														<div style={{ display: "flex", alignItems: "baseline", gap: "4px" }}>
+															<span style={{ fontSize: "38px", fontWeight: "800", color: "#0f172a", letterSpacing: "-0.03em" }}>
+																{formatCurrencyAmount(card.price, activeTier.currency)}
+															</span>
+															<span style={{ fontSize: "14px", fontWeight: "500", color: "#64748b" }}>
+																{card.period}
+															</span>
+														</div>
+													</div>
+
+													<div style={{ height: "1px", backgroundColor: "#f1f5f9", margin: "16px 0 20px 0" }} />
+
+													<div style={{ marginBottom: "26px" }}>
+														<div style={{
+															fontSize: "11px",
+															fontWeight: "700",
+															color: "#64748b",
+															textTransform: "uppercase",
+															letterSpacing: "0.05em",
+															marginBottom: "12px",
+														}}>
+															Included Features
+														</div>
+
+														{plan.features.length > 0 ? (
+															<ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "10px" }}>
+																{plan.features.map((feat, idx) => (
+																	<li key={feat.id ?? idx} style={{ display: "flex", alignItems: "flex-start", gap: "10px", fontSize: "13px", color: "#334155", lineHeight: "1.4" }}>
+																		<Check size={16} weight="bold" style={{ color: "#16a34a", flexShrink: 0, marginTop: "2px" }} />
+																		<span>
+																			{feat.title}
+																			{feat.value ? `: ${feat.value}` : ""}
+																			{feat.description ? ` — ${feat.description}` : ""}
+																		</span>
+																	</li>
+																))}
+															</ul>
+														) : (
+															<p style={{ fontSize: "13px", color: "#64748b", margin: 0 }}>
+																Includes all Pro plugin features for {formatLicensesLabel(activeTier.licenses)}.
+															</p>
+														)}
+													</div>
+												</div>
+
+												<div style={{ paddingTop: "14px", borderTop: "1px solid #f1f5f9" }}>
+													<button
+														type="button"
+														onClick={() => handleCheckout(plan, activeTier, card.cycle)}
+														className={`btn-checkout ${card.popular ? "btn-checkout-primary" : "btn-checkout-secondary"}`}
+													>
+														<CreditCard size={18} weight="bold" />
+														<span>Purchase {card.label}</span>
+													</button>
+												</div>
+											</div>
+										))}
+									</div>
+								</div>
+							);
+						})}
+					</div>
+				)}
 
 				{/* Have a License Key Box */}
 				<div style={{
@@ -646,7 +828,7 @@ export function PricingPage() {
 								type="text"
 								value={licenseKeyInput}
 								onChange={(e) => setLicenseKeyInput(e.target.value)}
-								placeholder="e.g. fs_lk_9x48k29a... or TEST-PRO-DEMO"
+								placeholder="Enter your Freemius license key"
 								disabled={activating}
 								style={{
 									flex: "1 1 300px",
@@ -711,9 +893,6 @@ export function PricingPage() {
 							borderTop: "1px solid #f1f5f9",
 						}}>
 							<span>Need help? Check your Freemius email receipt or contact support.</span>
-							<span style={{ fontFamily: "monospace", color: "#64748b", backgroundColor: "#f1f5f9", padding: "2px 6px", borderRadius: "4px" }}>
-								Quick sandbox key: TEST-PRO-DEMO
-							</span>
 						</div>
 					</div>
 				</div>
@@ -722,10 +901,10 @@ export function PricingPage() {
 				<div>
 					<div style={{ textAlign: "center", marginBottom: "24px" }}>
 						<h2 style={{ fontSize: "20px", fontWeight: "700", color: "#0f172a", margin: "0 0 6px 0" }}>
-							Everything Included in Pro
+							Pro Capabilities Overview
 						</h2>
 						<p style={{ fontSize: "13px", color: "#64748b", margin: 0 }}>
-							Compare features unlocked immediately once your Pro license is active
+							Features unlocked with a valid Pro entitlement
 						</p>
 					</div>
 
