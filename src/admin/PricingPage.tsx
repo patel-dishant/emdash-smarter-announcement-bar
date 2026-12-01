@@ -27,6 +27,7 @@ const STORAGE_KEY_LICENSE = "emdash_smarter_bar_license";
 
 export function PricingPage() {
 	const [license, setLicense] = useState<LicenseState>(defaultLicenseState);
+	const [plans, setPlans] = useState(PRICING_PLANS);
 	const [loading, setLoading] = useState(true);
 	const [licenseKeyInput, setLicenseKeyInput] = useState("");
 	const [activating, setActivating] = useState(false);
@@ -51,9 +52,9 @@ export function PricingPage() {
 		return () => clearTimeout(timer);
 	}, [feedback]);
 
-	// Fetch current license status from API or local storage
+	// Fetch current license status and live Freemius plans on mount
 	useEffect(() => {
-		const loadLicense = async () => {
+		const loadData = async () => {
 			let currentLicense: LicenseState = defaultLicenseState;
 
 			// 1. Check local storage
@@ -64,7 +65,7 @@ export function PricingPage() {
 				}
 			} catch {}
 
-			// 2. Check server API
+			// 2. Check server API for license state
 			try {
 				const res = await fetch("/_emdash/api/plugins/smarter-announcement-bar/license");
 				if (res.ok) {
@@ -77,10 +78,88 @@ export function PricingPage() {
 			} catch {}
 
 			setLicense(currentLicense);
+
+			// 3. Check server API for live plans configured in Freemius
+			try {
+				const pricingRes = await fetch("/_emdash/api/plugins/smarter-announcement-bar/pricing");
+				if (pricingRes.ok) {
+					const pricingJson = await pricingRes.json();
+					if (pricingJson?.success && Array.isArray(pricingJson?.data?.plans)) {
+						const freemiusPlans = pricingJson.data.plans;
+						const proPlan = freemiusPlans.find((p: any) => p.name === "pro" || p.pricing?.length > 0) || freemiusPlans[0];
+						if (proPlan && Array.isArray(proPlan.pricing) && proPlan.pricing.length > 0) {
+							const pricingObj = proPlan.pricing[0];
+							const planId = Number(proPlan.id) || 82832;
+							const monthlyPrice = pricingObj.monthly_price !== null && pricingObj.monthly_price !== undefined ? `$${pricingObj.monthly_price}` : "$10";
+							const annualPrice = pricingObj.annual_price !== null && pricingObj.annual_price !== undefined ? `$${pricingObj.annual_price}` : "$56";
+							const lifetimePrice = pricingObj.lifetime_price !== null && pricingObj.lifetime_price !== undefined ? `$${pricingObj.lifetime_price}` : "$200";
+
+							const customFeatures = Array.isArray(proPlan.features) && proPlan.features.length > 0
+								? proPlan.features.map((f: any) => f.title).filter(Boolean)
+								: [];
+
+							setPlans([
+								{
+									id: "pro_monthly",
+									name: `${proPlan.title || "Pro"} Monthly`,
+									price: monthlyPrice,
+									period: "/month",
+									planId,
+									billingCycle: "monthly",
+									features: [
+										...customFeatures,
+										"Unlimited Announcement Bars",
+										"Flash Sale Countdown Timers",
+										"Email Lead Capture Forms",
+										"Coupon Code One-Click Badges",
+										"All 8 Attention Animations",
+										"Standard Support",
+									],
+								},
+								{
+									id: "pro_annual",
+									name: `${proPlan.title || "Pro"} Annual`,
+									price: annualPrice,
+									period: "/year",
+									planId,
+									billingCycle: "annual",
+									popular: true,
+									features: [
+										...customFeatures,
+										"Everything in Pro Monthly",
+										"Save over 50% vs. Monthly",
+										"Advanced Geo & Device Targeting",
+										"Custom CSS Stylesheets",
+										"Detailed Analytics & Export",
+										"Priority Support",
+									],
+								},
+								{
+									id: "pro_lifetime",
+									name: `${proPlan.title || "Pro"} Lifetime`,
+									price: lifetimePrice,
+									period: "one-time",
+									planId,
+									billingCycle: "lifetime",
+									features: [
+										...customFeatures,
+										"Everything in Pro Annual",
+										"Lifetime Updates & Access",
+										"Unlimited Sites / Bars",
+										"No Recurring Charges",
+										"VIP 1-on-1 Support",
+									],
+								},
+							]);
+						}
+					}
+				}
+			} catch {}
+
 			setLoading(false);
 		};
 
-		loadLicense();
+		loadData();
 	}, []);
 
 	const saveLicenseState = async (newLicense: LicenseState) => {
@@ -445,7 +524,7 @@ export function PricingPage() {
 					marginBottom: "40px",
 					alignItems: "stretch",
 				}}>
-					{PRICING_PLANS.map((plan) => (
+					{plans.map((plan) => (
 						<div
 							key={plan.id}
 							className={`pricing-card ${plan.popular ? "pricing-card-popular" : ""}`}

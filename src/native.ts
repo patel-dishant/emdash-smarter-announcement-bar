@@ -1,10 +1,12 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHmac } from "node:crypto";
 import {
 	type LicenseState,
 	defaultLicenseState,
 	activateFreemiusLicense,
+	FREEMIUS_CONFIG,
 } from "./licensing";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -12,6 +14,43 @@ const __dirname = dirname(__filename);
 const configFile = resolve(__dirname, "..", "published-bar.json");
 const barsConfigFile = resolve(__dirname, "..", "published-bars.json");
 const licenseConfigFile = resolve(__dirname, "..", "published-license.json");
+
+function toDateTimeString(date: Date) {
+	const year = date.getUTCFullYear();
+	const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+	const day = String(date.getUTCDate()).padStart(2, "0");
+	const hours = String(date.getUTCHours()).padStart(2, "0");
+	const minutes = String(date.getUTCMinutes()).padStart(2, "0");
+	const seconds = String(date.getUTCSeconds()).padStart(2, "0");
+	return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
+function base64UrlEncode(input: string) {
+	return Buffer.from(input, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function getSignedFreemiusUrl(path: string): string {
+	const date = toDateTimeString(new Date());
+	const resourcePath = `/v1/products/${FREEMIUS_CONFIG.productId}/${path}`;
+	const stringToSign = ["GET", "", "", date, resourcePath].join("\n");
+	const signature = createHmac("sha256", FREEMIUS_CONFIG.secretKey).update(stringToSign).digest("hex");
+	const auth = `FS ${FREEMIUS_CONFIG.productId}:${FREEMIUS_CONFIG.publicKey}:${base64UrlEncode(signature)}`;
+	return `https://fast-api.freemius.com${resourcePath}?auth_date=${encodeURIComponent(date)}&authorization=${encodeURIComponent(auth)}`;
+}
+
+export async function fetchLiveFreemiusPlans() {
+	try {
+		const url = getSignedFreemiusUrl("pricing.json");
+		const res = await fetch(url);
+		if (res.ok) {
+			const data = await res.json();
+			return { success: true, data };
+		}
+	} catch (e: any) {
+		console.error("Freemius pricing fetch error:", e?.message);
+	}
+	return { success: false };
+}
 
 export function getLicenseState(): LicenseState {
 	try {
@@ -1749,6 +1788,13 @@ export function createPlugin(options = {}) {
 						}
 					}
 					return { success: true, license: getLicenseState() };
+				},
+			},
+			pricing: {
+				public: true,
+				methods: ["GET"],
+				handler: async () => {
+					return await fetchLiveFreemiusPlans();
 				},
 			},
 		},

@@ -103,9 +103,9 @@ export const PRICING_PLANS: PlanPricing[] = [
 	{
 		id: "pro_monthly",
 		name: "Pro Monthly",
-		price: "$9",
+		price: "$10",
 		period: "/month",
-		planId: 1001,
+		planId: 82832,
 		billingCycle: "monthly",
 		features: [
 			"Unlimited Announcement Bars",
@@ -119,14 +119,14 @@ export const PRICING_PLANS: PlanPricing[] = [
 	{
 		id: "pro_annual",
 		name: "Pro Annual",
-		price: "$69",
+		price: "$56",
 		period: "/year",
-		planId: 1002,
+		planId: 82832,
 		billingCycle: "annual",
 		popular: true,
 		features: [
 			"Everything in Pro Monthly",
-			"36% Savings vs. Monthly",
+			"53% Savings vs. Monthly",
 			"Advanced Geo & Device Targeting",
 			"Custom CSS Stylesheets",
 			"Detailed Analytics & Export",
@@ -136,9 +136,9 @@ export const PRICING_PLANS: PlanPricing[] = [
 	{
 		id: "pro_lifetime",
 		name: "Lifetime",
-		price: "$179",
+		price: "$200",
 		period: "one-time",
-		planId: 1003,
+		planId: 82832,
 		billingCycle: "lifetime",
 		features: [
 			"Everything in Pro Annual",
